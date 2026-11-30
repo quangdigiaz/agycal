@@ -1,6 +1,9 @@
 package handler
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 // ConnectZoom handles GET /v1/zoom/connect (auth required). Redirects the host to Zoom's
 // OAuth consent page so they can connect their own Zoom account.
@@ -15,7 +18,13 @@ func (h *Handler) ConnectZoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := userFromContext(r.Context())
-	state, err := zc.EncryptState(user.ID)
+	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), "zoom")
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "zoom connect: mint state", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	state, err := zc.EncryptState(encodeOAuthState("zoom", user.ID, nonce, time.Now().UTC()))
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "zoom connect: encrypt state", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -36,11 +45,26 @@ func (h *Handler) ZoomCallback(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "OAuth error: "+errParam)
 		return
 	}
-	userID, err := zc.DecryptState(r.URL.Query().Get("state"))
-	if err != nil || userID == "" {
-		h.writeError(w, http.StatusBadRequest, "invalid or missing state")
+	raw, err := zc.DecryptState(r.URL.Query().Get("state"))
+	if err != nil || raw == "" {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
+	st, err := parseOAuthState(raw)
+	if err != nil || st.Provider != "zoom" {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	st, err = h.consumeOAuthState(r.Context(), st)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	if !h.checkOAuthSession(r, st) {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	userID := st.UserID
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		h.writeError(w, http.StatusBadRequest, "missing code")

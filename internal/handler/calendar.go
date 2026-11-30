@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/calnode/calnode/internal/caldav"
 	"github.com/calnode/calnode/internal/calendar"
@@ -39,8 +40,15 @@ func (h *Handler) ConnectCalendar(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user, _ := userFromContext(r.Context())
-	// Encode the provider in the state so the shared callback routes correctly.
-	state, err := p.EncryptState(p.Name() + stateSep + user.ID)
+	// Single-use nonce + issued-at inside the encrypted state; the callback
+	// consumes the nonce row so a replayed state cannot re-link an account.
+	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), p.Name())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "calendar connect: mint state", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	state, err := p.EncryptState(encodeOAuthState(p.Name(), user.ID, nonce, time.Now().UTC()))
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "calendar connect: encrypt state", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -70,21 +78,31 @@ func (h *Handler) CalendarCallback(w http.ResponseWriter, r *http.Request) {
 	// recovers the state; we then resolve the provider it encodes.
 	raw, err := svc.Primary().DecryptState(r.URL.Query().Get("state"))
 	if err != nil || raw == "" {
-		h.writeError(w, http.StatusBadRequest, "invalid or missing state")
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
-	p := svc.Primary()
-	userID := raw
-	if i := strings.Index(raw, stateSep); i >= 0 {
-		if pr := svc.Provider(raw[:i]); pr != nil {
-			p = pr
-		}
-		userID = raw[i+1:]
-	}
-	if userID == "" {
-		h.writeError(w, http.StatusBadRequest, "invalid or missing state")
+	st, err := parseOAuthState(raw)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
+	p := svc.Provider(st.Provider)
+	if p == nil {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	// Atomic single-use: the nonce row is deleted here, so any replay of this
+	// state fails. Then bind to the initiating session when one is presented.
+	st, err = h.consumeOAuthState(r.Context(), st)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	if !h.checkOAuthSession(r, st) {
+		h.writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	userID := st.UserID
 
 	code := r.URL.Query().Get("code")
 	if code == "" {

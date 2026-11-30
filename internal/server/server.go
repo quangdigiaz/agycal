@@ -191,7 +191,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *sql.DB, logger *s
 			publicURL = cfg.BaseURL
 		}
 		wrk := worker.New(db, whs, logger, worker.WithMailer(live), worker.WithPublicURL(publicURL),
-			worker.WithWebhookAllowedCIDRs(webhookAllowed))
+			worker.WithWebhookAllowedCIDRs(webhookAllowed), worker.WithEncKey(encKey))
 		// Notetaker jobs live in the handler package (they need LLM/S3/encKey).
 		wrk.RegisterHandler("notetaker.transcribe", h.JobNotetakerTranscribe)
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
@@ -596,7 +596,8 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 
 	// Zoom — per-host OAuth connect (auto-mint meeting links).
 	mux.HandleFunc("GET /v1/zoom/connect", h.RequireAuth(h.ConnectZoom))
-	mux.HandleFunc("GET /v1/zoom/callback", h.ZoomCallback)
+	zoomCallbackRL := RateLimit(30, time.Minute)
+	mux.HandleFunc("GET /v1/zoom/callback", zoomCallbackRL(h.ZoomCallback))
 	mux.HandleFunc("GET /v1/zoom/status", h.RequireAuth(h.ZoomStatus))
 	mux.HandleFunc("DELETE /v1/zoom", h.RequireAuth(h.DisconnectZoom))
 
