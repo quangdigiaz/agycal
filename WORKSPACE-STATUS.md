@@ -8,16 +8,16 @@
 
 **2026-11-30 (muộn — chốt môi trường test):** D9 = **Instabox** (dev box Linux
 qua SSH, `/data/home`); bước verify đầu Phase 2 là `docker run hello-world` trong
-box, fail thì fallback VPS Linux. Token SSH không qua chat/repo. Repo public
+box, fail thì fallback Docker Desktop local. Token SSH không qua chat/repo. Repo public
 `quangdigiaz/agycal` đã push commit `a96a7fb`. Còn mở: D10 các mục trống trong
-`docs/SETUP-INFO.md` (không chặn). **Sẵn sàng Phase 2 — import Calnode.**
+`docs/SETUP-INFO.md` (không chặn). **Phase 2 đang chạy: đã merge Calnode upstream (giữ history + remote upstream), Instabox verify SSH + Docker 29.8.2 OK.**
 
 **2026-11-30 (tối — mở repo public):** anh Quang chốt repo GitHub
 **`quangdigiaz/agycal` PUBLIC, Apache-2.0** (D6 — `LICENSE` đổi MIT → Apache-2.0);
 fork Calnode bằng **clone giữ lịch sử, giữ upstream để pull update** (D7); thứ tự:
 nhập code → test kỹ trong Docker → port tính năng calrs (clean-room) → **vi.json
 cuối cùng** (D8). Còn mở duy nhất: D9 môi trường test ("instabox" chưa rõ — em đề
-xuất Docker trên VPS Linux). Bước kế: tạo remote + push khung workspace.
+xuất Docker trên Instabox). Bước kế: tạo remote + push khung workspace.
 
 **2026-11-30 (chiều — chốt hướng sản phẩm):** anh Quang chọn **A — fork
 [Calnode](https://github.com/Calnode/calnode)** (Apache-2.0, Go + SQLite) làm hệ

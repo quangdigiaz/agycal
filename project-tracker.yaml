@@ -38,12 +38,12 @@ phases:
 
   - id: phase-2-import-calnode
     name: "Phase 2 — Nhập code Calnode (clone giữ history) + chạy/test kỹ trong Docker"
-    status: pending
+    status: in_progress
     priority: p0
     notes: >
       D7: clone Calnode giữ lịch sử, thêm remote upstream để pull update.
       D8: test kỹ toàn bộ tính năng trong Docker TRƯỚC khi port calrs;
       vi.json cuối cùng. Sau khi nhập: verify build/chạy thật, cập nhật
       AGENTS-DEV §3 (lệnh cài/test/build) và ARCHITECTURE.md mô tả code thật.
-      Còn mở: D9 — môi trường test (đề xuất Docker trên VPS Linux; chờ anh
+      Còn mở: D9 — môi trường test (đã chốt Instabox (D9); chờ anh
       làm rõ "instabox").

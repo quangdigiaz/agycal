@@ -44,12 +44,37 @@ const SKIP_DIRS = new Set([
   'tmp',
 ]);
 
-// Repo này hiện không có tài liệu upstream giữ nguyên văn; nếu về sau fork/nhập
-// upstream, thêm đường dẫn vào đây (mẫu: tools/check-layout.mjs của agymem).
-const UPSTREAM_PATHS = [];
-const UPSTREAM_ROOT_DOCS = new Set([]);
+// Tài liệu của upstream Calnode (Apache-2.0) được giữ nguyên văn: không gán tác
+// giả agent và không kiểm link tương đối, vì chúng trỏ theo layout của upstream.
+// Tài liệu do agent trong repo này viết thì vẫn phải qua cả hai bước kiểm.
+const UPSTREAM_PATHS = [
+  /^docs\//, // trừ docs/DECISIONS.md + docs/SETUP-INFO.md — xem DOCS_OWNED
+  /^audit\//,
+  /^frontend\//,
+  /^internal\//,
+  /^cmd\//,
+  /^packaging\//,
+  /^signatures\//,
+  /^\.github\//,
+  /^scripts\//,
+];
+const UPSTREAM_ROOT_DOCS = new Set([
+  'AUDIT.md',
+  'CHANGELOG.md',
+  'CLA.md',
+  'CLAUDE.md',
+  'CONTRIBUTING.md',
+  'DEPLOY.md',
+  'README.upstream.md',
+  'SECURITY.md',
+  'TRADEMARK.md',
+]);
+
+// Ngoại lệ trong docs/: file repo này tự viết.
+const DOCS_OWNED = new Set(['docs/DECISIONS.md', 'docs/SETUP-INFO.md']);
 
 function isUpstreamDoc(file) {
+  if (DOCS_OWNED.has(file)) return false;
   if (UPSTREAM_ROOT_DOCS.has(file)) return true;
   return UPSTREAM_PATHS.some((re) => re.test(file));
 }
