@@ -478,6 +478,10 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("PUT /v1/event-types/{slug}/hosts", h.RequireAuth(h.SetEventTypeHosts))
 	testEmailRL := RateLimit(10, time.Minute)
 	mux.HandleFunc("POST /v1/event-types/{slug}/test-email", testEmailRL(h.RequireAuth(h.SendTestEmail)))
+	mux.HandleFunc("GET /v1/resources", h.RequireAuth(h.ListResources))
+	mux.HandleFunc("POST /v1/resources", h.RequireAuth(h.CreateResource))
+	mux.HandleFunc("PATCH /v1/resources/{id}", h.RequireAuth(h.PatchResource))
+	mux.HandleFunc("DELETE /v1/resources/{id}", h.RequireAuth(h.DeleteResource))
 
 	// Availability rules
 	mux.HandleFunc("POST /v1/availability-rules", h.RequireAuth(h.CreateAvailabilityRule))

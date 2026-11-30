@@ -190,6 +190,13 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		}
 	}
 
+	// Shared-resource hold (migration 00076): if the event type links to a
+	// resource pool, one free unit must be claimed inside this same transaction —
+	// the overlap count is what keeps two concurrent bookings off the last room.
+	if err := s.assignResources(ctx, tx, p.EventTypeID, bookingID, startStr, endStr); err != nil {
+		return nil, err
+	}
+
 	tz := p.Organizer.IANATimezone
 	if tz == "" {
 		tz = "UTC"
@@ -785,4 +792,67 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 		return ErrNotPending
 	}
 	return nil
+}
+
+// assignResources claims a unit from the event type's resource pool inside the
+// booking transaction (migration 00076). Event types with no linked resources
+// return immediately — the feature is invisible to them. A resource still has
+// room when the number of active, overlapping bookings consuming it is below
+// its capacity; declined/expired approvals never count, pending requests count
+// only while their event type's pending_blocks_slot is on (same rule as
+// hostBusy). The first free resource wins; an exhausted pool fails the whole
+// create with ErrDoubleBooked so no partial booking escapes the transaction.
+func (s *Service) assignResources(ctx context.Context, tx *sql.Tx, eventTypeID, bookingID, startStr, endStr string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.id, r.capacity
+		FROM event_type_resources etr JOIN resources r ON r.id = etr.resource_id
+		WHERE etr.event_type_id = ?
+		ORDER BY r.name`, eventTypeID)
+	if err != nil {
+		return fmt.Errorf("booking: load resource pool: %w", err)
+	}
+	defer rows.Close()
+	type res struct {
+		id       string
+		capacity int
+	}
+	var pool []res
+	for rows.Next() {
+		var r res
+		if err := rows.Scan(&r.id, &r.capacity); err != nil {
+			return fmt.Errorf("booking: scan resource pool: %w", err)
+		}
+		pool = append(pool, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("booking: resource pool rows: %w", err)
+	}
+	if len(pool) == 0 {
+		return nil
+	}
+	for _, r := range pool {
+		var taken int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM booking_resources br
+			JOIN bookings b ON b.id = br.booking_id
+			WHERE br.resource_id = ?
+			  AND b.status != 'cancelled'
+			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+			      SELECT 1 FROM event_types etx
+			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+			  AND b.start_at < ? AND b.end_at > ?`,
+			r.id, endStr, startStr).Scan(&taken); err != nil {
+			return fmt.Errorf("booking: count resource use: %w", err)
+		}
+		if taken < r.capacity {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO booking_resources (booking_id, resource_id)
+				VALUES (?, ?)`, bookingID, r.id); err != nil {
+				return fmt.Errorf("booking: claim resource: %w", err)
+			}
+			return nil
+		}
+	}
+	return ErrDoubleBooked
 }

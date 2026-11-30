@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -243,6 +244,19 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 	degraded := false
 	for _, d := range degradedByHost {
 		degraded = degraded || d
+	}
+
+	// Resource pool (migration 00076): when every linked resource is exhausted at
+	// a time, no host can serve it — mark that window busy on every host so the
+	// engine drops the slot regardless of routing mode.
+	resBusy, err := h.resourceBusyIntervals(ctx, et.ID, dateFrom, dateTo)
+	if err != nil {
+		return slotsResult{}, fmt.Errorf("resource availability: %w", err)
+	}
+	if len(resBusy) > 0 {
+		for i := range hostAvails {
+			hostAvails[i].Busy = append(hostAvails[i].Busy, resBusy...)
+		}
 	}
 
 	req := slots.Request{
@@ -579,4 +593,150 @@ func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) 
 		return time.Time{}, time.Time{}, false
 	}
 	return dateFrom, dateTo, true
+}
+
+// resourceBusyIntervals returns the windows in which the event type's ENTIRE
+// linked resource pool is exhausted (migration 00076) — i.e. no linked resource
+// could take another booking. A single resource's "full" windows come from a
+// sweep over its consumed intervals (count >= capacity); the pool's answer is
+// the intersection of every resource's full windows, because the pool is only
+// exhausted when all of its resources are. An event type with no resources gets
+// nil — nothing added.
+func (h *Handler) resourceBusyIntervals(ctx context.Context, etID string, from, to time.Time) ([]slots.Interval, error) {
+	resRows, err := h.db.QueryContext(ctx, `
+		SELECT r.id, r.capacity
+		FROM event_type_resources etr JOIN resources r ON r.id = etr.resource_id
+		WHERE etr.event_type_id = ?`, etID)
+	if err != nil {
+		return nil, err
+	}
+	type resCap struct {
+		id       string
+		capacity int
+	}
+	var pool []resCap
+	for resRows.Next() {
+		var r resCap
+		if err := resRows.Scan(&r.id, &r.capacity); err != nil {
+			resRows.Close() // #nosec G104
+			return nil, err
+		}
+		pool = append(pool, r)
+	}
+	resRows.Close() // #nosec G104 -- fully consumed
+	if len(pool) == 0 {
+		return nil, nil
+	}
+
+	fromStr, toStr := from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano)
+	var exhausted []slots.Interval
+	for i, r := range pool {
+		bkRows, err := h.db.QueryContext(ctx, `
+			SELECT b.start_at, b.end_at FROM booking_resources br
+			JOIN bookings b ON b.id = br.booking_id
+			WHERE br.resource_id = ? AND b.status != 'cancelled'
+			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+			      SELECT 1 FROM event_types etx
+			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+			  AND b.start_at < ? AND b.end_at > ?`,
+			r.id, toStr, fromStr)
+		if err != nil {
+			return nil, err
+		}
+		var ivs []slots.Interval
+		for bkRows.Next() {
+			var sStr, eStr string
+			if err := bkRows.Scan(&sStr, &eStr); err != nil {
+				bkRows.Close() // #nosec G104
+				return nil, err
+			}
+			s, err1 := time.Parse(time.RFC3339Nano, sStr)
+			e, err2 := time.Parse(time.RFC3339Nano, eStr)
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			ivs = append(ivs, slots.Interval{Start: s, End: e})
+		}
+		bkRows.Close() // #nosec G104 -- fully consumed
+
+		full := capacityFullIntervals(ivs, r.capacity)
+		if i == 0 {
+			exhausted = full
+		} else {
+			exhausted = intersectIntervals(exhausted, full)
+		}
+		if len(exhausted) == 0 {
+			return nil, nil // pool can never be exhausted in range
+		}
+	}
+	return exhausted, nil
+}
+
+// capacityFullIntervals sweeps a resource's consumed intervals and returns the
+// windows where at least `capacity` of them overlap — the times the resource is
+// fully committed.
+func capacityFullIntervals(ivs []slots.Interval, capacity int) []slots.Interval {
+	type ev struct {
+		t     time.Time
+		delta int
+	}
+	var evs []ev
+	for _, iv := range ivs {
+		if iv.IsEmpty() {
+			continue
+		}
+		evs = append(evs, ev{iv.Start, 1}, ev{iv.End, -1})
+	}
+	if len(evs) == 0 {
+		return nil
+	}
+	sort.Slice(evs, func(i, j int) bool {
+		if evs[i].t.Equal(evs[j].t) {
+			return evs[i].delta < evs[j].delta // close before open at same instant
+		}
+		return evs[i].t.Before(evs[j].t)
+	})
+	var out []slots.Interval
+	count, openStart := 0, time.Time{}
+	for _, e := range evs {
+		if e.delta < 0 {
+			if count >= capacity {
+				out = append(out, slots.Interval{Start: openStart, End: e.t})
+			}
+		}
+		count += e.delta
+		if e.delta > 0 && count == capacity {
+			openStart = e.t
+		}
+	}
+	return out
+}
+
+// intersectIntervals returns the overlap of two interval lists (both already
+// non-overlapping within themselves or not — output is normalised).
+func intersectIntervals(a, b []slots.Interval) []slots.Interval {
+	sort.Slice(a, func(i, j int) bool { return a[i].Start.Before(a[j].Start) })
+	sort.Slice(b, func(i, j int) bool { return b[i].Start.Before(b[j].Start) })
+	var out []slots.Interval
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		s := a[i].Start
+		if b[j].Start.After(s) {
+			s = b[j].Start
+		}
+		e := a[i].End
+		if b[j].End.Before(e) {
+			e = b[j].End
+		}
+		if s.Before(e) {
+			out = append(out, slots.Interval{Start: s, End: e})
+		}
+		if a[i].End.Before(b[j].End) {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
 }

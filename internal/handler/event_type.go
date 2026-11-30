@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -72,6 +73,10 @@ type eventTypeJSON struct {
 	PriceCents       int     `json:"price_cents"` // 0 = free
 	Currency         string  `json:"currency"`    // ISO 4217, lowercase (e.g. "usd")
 	Reminders        []int   `json:"reminders"`   // hours_before values
+	// ResourceIDs links the event type to its shared-resource pool (migration
+	// 00076): a booking claims one unit from whichever resource still has
+	// capacity. Empty = the event type consumes no resource.
+	ResourceIDs []string `json:"resource_ids"`
 	// Archived is true when the event type has been archived — hidden from the default
 	// list, with is_active forced off so it stops taking bookings. Reversible.
 	Archived bool `json:"archived"`
@@ -177,6 +182,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		et.SubjReminder = &subjRemind.String
 	}
 	et.Reminders = []int{} // initialise to non-nil so JSON encodes as [] not null
+	et.ResourceIDs = []string{}
 	return &et, nil
 }
 
@@ -270,6 +276,56 @@ func (h *Handler) loadReminders(ctx context.Context, etID string, et *eventTypeJ
 	return rows.Err()
 }
 
+// loadResources fetches the linked shared-resource ids (migration 00076) and
+// sets et.ResourceIDs — mirrors loadReminders.
+func (h *Handler) loadResources(ctx context.Context, etID string, et *eventTypeJSON) error {
+	rows, err := h.db.QueryContext(ctx,
+		`SELECT resource_id FROM event_type_resources WHERE event_type_id = ?`, etID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid string
+		if err := rows.Scan(&rid); err != nil {
+			return err
+		}
+		et.ResourceIDs = append(et.ResourceIDs, rid)
+	}
+	return rows.Err()
+}
+
+// replaceEventTypeResources rewrites the event type's resource links. Every id
+// must be a resource owned by ownerID — linking someone else's room is a
+// silent-fail no, so an unowned id is a 400, not a skip.
+func (h *Handler) replaceEventTypeResources(ctx context.Context, etID, ownerID string, ids []string) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `DELETE FROM event_type_resources WHERE event_type_id = ?`, etID); err != nil {
+		return err
+	}
+	for _, rid := range ids {
+		var owned int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resources WHERE id = ? AND user_id = ?`, rid, ownerID).Scan(&owned); err != nil {
+			return err
+		}
+		if owned == 0 {
+			return errResourceNotOwned
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_type_resources (event_type_id, resource_id) VALUES (?, ?)`, etID, rid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// errResourceNotOwned rejects a resource_ids update that names a resource the
+// event type's owner doesn't own (or that doesn't exist).
+var errResourceNotOwned = errors.New("resource_ids must name resources you own")
+
 // validReminderHours is the allowed set of hours_before values.
 var validReminderHours = map[int]bool{1: true, 2: true, 4: true, 8: true, 12: true, 24: true, 48: true, 72: true, 168: true}
 
@@ -299,6 +355,7 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		RequiresConfirmation  *bool `json:"requires_confirmation"`
 		PendingBlocksSlot     *bool `json:"pending_blocks_slot"`
 		RequestExpiryMinutes  *int  `json:"request_expiry_minutes"`
+		ResourceIDs        []string `json:"resource_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -458,10 +515,27 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.ResourceIDs) > 0 {
+		if err := h.replaceEventTypeResources(r.Context(), id, user.ID, req.ResourceIDs); err != nil {
+			if errors.Is(err, errResourceNotOwned) {
+				h.writeError(w, http.StatusBadRequest, errResourceNotOwned.Error())
+				return
+			}
+			h.logger.ErrorContext(r.Context(), "create event type: link resources", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
+
 	row := h.db.QueryRowContext(r.Context(), selectETCols+" WHERE id = ?", id)
 	et, err := scanEventType(row)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "fetch created event type", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadResources(r.Context(), et.ID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch created event type: load resources", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -527,6 +601,11 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if err := h.loadResources(r.Context(), et.ID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "get event type: load resources", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	h.writeJSON(w, http.StatusOK, et)
 }
 
@@ -573,6 +652,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		PriceCents          *int    `json:"price_cents"`
 		Currency            *string `json:"currency"`
 		Reminders           []int   `json:"reminders"` // nil = don't touch; [] = clear all
+		ResourceIDs         []string `json:"resource_ids"` // nil = don't touch; [] = clear all
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -950,6 +1030,17 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.ResourceIDs != nil {
+		if err := h.replaceEventTypeResources(r.Context(), etID, ownerID, req.ResourceIDs); err != nil {
+			if errors.Is(err, errResourceNotOwned) {
+				h.writeError(w, http.StatusBadRequest, errResourceNotOwned.Error())
+				return
+			}
+			h.logger.ErrorContext(r.Context(), "patch event type: replace resources", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 
 	// effectiveSlug, not slug: a rename above moved the row out from under the name this
 	// request arrived on, and re-reading by that name would 404 a patch that succeeded.
@@ -962,6 +1053,11 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.loadReminders(r.Context(), etID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "fetch patched event type: load reminders", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadResources(r.Context(), etID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch patched event type: load resources", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
