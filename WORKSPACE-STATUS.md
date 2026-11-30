@@ -6,6 +6,18 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P5 SMS đã code xong, chưa verify Instabox):** commit
+`c84d381` port SMS confirmations/reminders (migration 00079, `internal/sms`
+provider log/webhook/twilio, job `sms.send` + `sms_log` + daily segment cap,
+settings `/v1/settings/sms`, UI ET editor). Follow-up chưa commit: `sms_phone`
+tách khỏi `phone` (phone chọn location gọi điện, sms_phone chỉ để gửi tin);
+fallback dùng `phone` khi `sms_phone` trống; public payload thêm `sms_opt_in`;
+book.html + embed.js render ô "SĐT nhận SMS" (chỉ khi chưa có ô phone); i18n
+`sms_phone_number` ×12 locale. Verify local: `go build`+`vet` OK, `go test`
+handler 50.2s + booking + worker 2.8s + i18n + sms xanh, gate layout PASS.
+**Còn mở:** build image + verify thật Instabox (webhook provider → receiver);
+sau đó P6 host-only notes / P7 troubleshooter / P8 `vi.json` (D8).
+
 **2026-11-30 (đêm — P3b watcher teams DONE + README viết lại, verify thật trên
 Instabox):** migration 00078 `event_type_watchers`. Watcher thấy booking của ET
 trong `GET /v1/bookings` (predicate `ViewerID` mở rộng), nhận mail kiểu host

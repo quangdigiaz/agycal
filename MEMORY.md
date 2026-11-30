@@ -39,12 +39,15 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Port P1: host approval | ✅ | Verify thật Instabox (commit 4c24c29) |
 | Port P2: resources/rooms | ✅ | Verify thật Instabox (0030315 + follow-ups c2cae40/a4e8345) |
 | Port P3a: frequency limits | ✅ | Verify thật Instabox (e195ff9) |
+| Port P3b: watcher teams | ✅ | Verify thật Instabox (9a5ae97) |
+| Port P5: SMS confirm/remind | 🟡 | Code xong (c84d381 + follow-up sms_phone chưa commit); chưa verify Instabox |
 
 ## 3. Việc kế tiếp
 
-1. **P3b — watcher teams** (còn lại của `_tasks/plans/2026-11-30_frequency-limits.md`,
-   phase con riêng): nhóm watcher nhận/thấy booking — chưa implement.
-2. Các gap tiếp theo trong research: SMS (P5), host-only notes (P6),
+1. **P5 — chốt**: commit follow-up `sms_phone`, build image + verify thật trên
+   Instabox theo plan `_tasks/plans/2026-11-30_sms.md` §3 (webhook provider →
+   receiver; booking có phone → confirm SMS log + reminder job; cạn limit → skip).
+2. Các gap tiếp theo trong research: host-only notes (P6),
    availability troubleshooter (P7), `vi.json` (P8, cuối theo D8).
 
 ## 4. Quyết định đã chốt
@@ -110,3 +113,20 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
   setup → seed availability 7 ngày → ET `limit_per_day=1` (echo đủ field) →
   POST bookings 2026-12-07T10:00 **201** → cùng ngày 14:00 **422**
   `err_frequency_limit` → 2026-12-08 **201**; GET slots ngày cạn quota `[]`.
+- 2026-11-30 (P5 SMS — follow-up `sms_phone`, chưa commit):
+  - Commit `c84d381` đã port lõi SMS (migration 00079, `internal/sms` +
+    providers, worker `sms.send` + daily segment cap, settings + UI).
+  - Follow-up: request JSON thêm `sms_phone` (delivery-only; `phone` giữ vai
+    trò chọn location gọi điện); validate `sms_phone` (≤40, `validPhone`),
+    fallback `sms_phone || phone` khi ghi `booking_attendees.phone`.
+  - `PublicEventType` + `BookPage` expose `sms_opt_in` (= sms_confirmation OR
+    sms_reminders); book.html + embed.js render ô SĐT SMS optional **chỉ khi
+    không có ô phone** (số phone-call đã tự làm contact SMS qua fallback).
+  - i18n: key `sms_phone_number` thêm vào 12 locale (draft, chưa review native —
+    đúng trạng thái chung của các locale non-en).
+  - MCP/assistant không thu phone → attendee.phone rỗng → job SMS no-op "no
+    valid phone" (đã log trong sms_log), đúng thiết kế.
+  Verify local: `go build ./...` OK, `go vet` handler+booking+i18n OK,
+  `go test` handler 50.2s / booking / worker 2.8s / i18n / sms xanh,
+  `node tools/check-layout.mjs` PASS. **Chưa verify**: Docker Instabox +
+  luồng SMS thật (webhook provider).
