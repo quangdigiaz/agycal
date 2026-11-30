@@ -6,6 +6,18 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P6 host-only notes DONE, verify thật trên Instabox):**
+commit `30aaf63`. Migration 00080 `bookings.guest_note` + `host_note`.
+`POST /v1/bookings` nhận `note` → guest_note (≤4000); `PATCH
+/v1/bookings/{id}/note` host-scoped → host_note, `toBookingJSON` không bao
+giờ emit host_note (chỉ ListBookings + PATCH response). Assistant + MCP nhận
+`note`; book.html + embed.js textarea `guest_note_label` ×12 locale; manage
+page echo guest_note; admin expanded booking hiển thị guest_note + editor
+host_note (en+fr). Verify Instabox (`agycal-notes`:3008): tất cả check xanh,
+kể cả không-lộ host_note qua public GET/manage/PATCH no-auth 401, >4000 →
+400; bắt được bug `Create` trả struct thiếu GuestNote → đã vá. **P6 đóng.**
+Còn mở: P7 troubleshooter / P8 `vi.json` (D8).
+
 **2026-11-30 (đêm — P5 SMS DONE, verify thật trên Instabox):** commits
 `c84d381` + `e06c5ff`. Migration 00079, `internal/sms` (log/webhook/twilio,
 billed-segment), job `sms.send` + `sms_log` + daily segment cap, settings

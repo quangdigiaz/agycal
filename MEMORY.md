@@ -41,11 +41,12 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Port P3a: frequency limits | ✅ | Verify thật Instabox (e195ff9) |
 | Port P3b: watcher teams | ✅ | Verify thật Instabox (9a5ae97) |
 | Port P5: SMS confirm/remind | ✅ | Verify thật Instabox (c84d381 + e06c5ff) |
+| Port P6: guest + host-only notes | ✅ | Verify thật Instabox (30aaf63) |
 
 ## 3. Việc kế tiếp
 
-1. Các gap tiếp theo trong research: host-only notes (P6),
-   availability troubleshooter (P7), `vi.json` (P8, cuối theo D8).
+1. Các gap tiếp theo trong research: availability troubleshooter (P7),
+   `vi.json` (P8, cuối theo D8).
 
 ## 4. Quyết định đã chốt
 
@@ -135,3 +136,21 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
     booking kế **skipped** `daily segment limit reached`; ET phone_outbound
     book chỉ với `phone` → SMS gửi đúng số phone (fallback); `sms_phone`
     sai format → **400** `invalid telephone number`.
+- 2026-11-30 (P6 notes, commit 30aaf63):
+  - `00080_host_notes.sql`: `bookings.guest_note` + `host_note`.
+  - `POST /v1/bookings` `note`→guest_note (≤4000); `PATCH
+    /v1/bookings/{id}/note` host-scoped (mọi `booking_hosts` member) →
+    host_note; `toBookingJSON` không emit host_note — chỉ ListBookings +
+    PATCH response → không thể lộ qua public GET/manage/MCP.
+  - Assistant tool `book` + MCP `create_booking` nhận `note` qua
+    `createBookingForSlug` (tham số chung, không tách logic).
+  - book.html + embed.js: textarea optional `guest_note_label` ×12 locale;
+    manage.html echo guest_note cho booker; admin `bookings/+page.svelte`
+    hiển thị guest_note + editor host_note (en+fr keys).
+  - Bẫy: `Service.Create` trả struct thiếu `GuestNote` → response create
+    mất note dù DB đúng; verify Instabox bắt được, đã vá.
+  - Verify: go test booking 7.1s + handler 53.6s + worker + i18n xanh;
+    svelte-check 0 lỗi; vite build OK. Instabox (`agycal-notes`:3008):
+    guest_note đi qua create/list/public GET/manage; host_note chỉ authed;
+    PATCH no-auth 401, >4000 → 400, "" → xoá.
+  - Hạn chế v1: email/webhook không mang note (đúng plan).

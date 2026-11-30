@@ -1,6 +1,6 @@
 # Plan — P6: host-only notes + guest note (clean-room từ spec calrs)
 
-**Tác giả**: Devin (Devin) · **Ngày tạo**: 2026-11-30 · **Trạng thái**: In Progress
+**Tác giả**: Devin (Devin) · **Ngày tạo**: 2026-11-30 · **Trạng thái**: DONE (2026-11-30, commit `30aaf63`)
 
 **Research ref**: [`../research/2026-11-30_calrs-feature-gap.md`](../research/2026-11-30_calrs-feature-gap.md)
 
@@ -49,3 +49,16 @@ meeting-notes AI của notetaker — domain khác, không đụng vào).
   ErrNotFound), host_note không xuất hiện trong public GetBooking JSON.
 - Instabox: book với `note` → admin list thấy guest_note; PATCH note →
   GET list thấy host_note; GET public booking → không có host_note.
+
+## 5. Kết quả verify thật (container `agycal-notes`:3008, code commit `30aaf63`)
+
+- Book `note` → create response + authed list + public GET đều có
+  `guest_note`; public GET KHÔNG có `host_note`.
+- `PATCH /v1/bookings/{id}/note` → `{"host_note":...}`, list authed thấy;
+  PATCH không auth → 401; note >4000 → 400 (cả public lẫn PATCH); PATCH `""`
+  → xoá sạch (omitted).
+- Manage page (booker view): `guest_note` hiển thị, `host_note` không lộ.
+- Bug bắt được nhờ verify: `Service.Create` insert `guest_note` nhưng struct
+  trả về bỏ sót field → response create mất note; đã vá (`service.go`).
+- Manage page bổ sung hiển thị `guest_note` (đúng comment "shown wherever
+  the booking is shown").
