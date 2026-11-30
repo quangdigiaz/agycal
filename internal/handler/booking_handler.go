@@ -702,6 +702,9 @@ type bookingJSON struct {
 	RSVPStatus string         `json:"rsvp_status,omitempty"`
 	Attendees  []attendeeJSON `json:"attendees,omitempty"`
 	Hosts      []hostBrief    `json:"hosts,omitempty"` // assigned host(s) for display; set on the public create response
+	// ResourceNames lists the shared resources (rooms/chairs, migration 00076)
+	// this booking claimed — display-only; the booking row stays the truth.
+	ResourceNames []string `json:"resource_names,omitempty"`
 }
 
 // hostBrief is an assigned host's identity for the booking-confirmation screen.
@@ -1779,7 +1782,15 @@ func (h *Handler) GetBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
+	j := toBookingJSON(b)
+	if err := h.scanPairs(r.Context(), bookingResourceNamesQuery, []any{b.ID}, func(_, val string) {
+		j.ResourceNames = append(j.ResourceNames, val)
+	}); err != nil {
+		h.logger.ErrorContext(r.Context(), "get booking: resource names", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, j)
 }
 
 // Bookings are paginated. The list used to be unbounded: it loaded every booking the
@@ -1983,6 +1994,15 @@ func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking
 		return nil, err
 	}
 
+	// Claimed shared resources (rooms/chairs) — display-only.
+	if err := h.scanPairs(ctx, bookingResourceNamesQuery, ids, func(bid, val string) {
+		if i, ok := idxByID[bid]; ok {
+			items[i].ResourceNames = append(items[i].ResourceNames, val)
+		}
+	}); err != nil {
+		return nil, err
+	}
+
 	// Organizer attendee. Three columns, so it doesn't fit scanPairs; ph is a generated
 	// run of "?" and every id is bound.
 	rows, err := h.db.QueryContext(ctx, // #nosec G701 -- ph is placeholders(), a generated run of "?"; every value is bound via ids..., never concatenated into the SQL text
@@ -2025,6 +2045,10 @@ const (
 
 	bookingRSVPQuery pairQuery = `SELECT a.booking_id, a.rsvp_status FROM booking_attendees a
 		 WHERE a.is_organizer = 1 AND a.rsvp_status != 'needs-action' AND a.booking_id IN (%s)`
+
+	bookingResourceNamesQuery pairQuery = `SELECT br.booking_id, r.name FROM booking_resources br
+		 JOIN resources r ON r.id = br.resource_id
+		 WHERE br.booking_id IN (%s)`
 )
 
 // placeholders returns "?,?,?" for n, for an IN clause. n must be positive.
