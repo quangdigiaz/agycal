@@ -150,3 +150,19 @@ phases:
       editor (en+fr). 7 unit test xanh; Docker verify thật Instabox
       (agycal-ts:3009): rule/slot/booking-busy/day-off/notice-block đều
       đúng; no-auth 401, thiếu date 400. Còn mở: P8 vi.json (cuối, D8).
+
+  - id: phase-10-vi-locale
+    name: "Phase 10 — P8: vi.json public locale"
+    status: done
+    priority: p1
+    notes: >
+      internal/i18n/locales/vi.json đủ 191 key dịch tay từ en.json. Guard
+      xanh: same-keys, printf-verb parity, TestDateTablesMatchCLDR (dow
+      Th 2..CN, month Tháng 1..12, clock 24h, date_format "%[1]s, %[2]d
+      %[3]s, %[4]d"). Không đụng code — locales/*.json glob tự nạp,
+      switcher hiển thị "Tiếng Việt" từ CLDR. Verify thật binary local
+      :3011: ?lang=vi + Accept-Language: vi-VN đều render trang book
+      tiếng Việt; go test i18n 0.67s + handler 56.7s; gate layout PASS.
+      Draft chưa review người bản xứ (như mọi locale non-en). Hết chuỗi
+      port D8 — toàn bộ phase đã xong; còn push 6 commit đang ahead
+      origin chờ duyệt.

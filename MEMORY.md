@@ -43,10 +43,13 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Port P5: SMS confirm/remind | ✅ | Verify thật Instabox (c84d381 + e06c5ff) |
 | Port P6: guest + host-only notes | ✅ | Verify thật Instabox (30aaf63) |
 | Port P7: availability troubleshooter | ✅ | Verify thật Instabox (5a233bf) |
+| P8: `vi.json` | ✅ | Verify thật server local :3011 (`?lang=vi` + `Accept-Language: vi`) |
 
 ## 3. Việc kế tiếp
 
-1. `vi.json` (P8 — task cuối cùng theo D8).
+Hết chuỗi port theo D8. Còn việc vận hành: commit + push các commit đang
+ahead origin (chờ anh Quang duyệt); dọn container `agycal-notes`:3008 +
+`agycal-ts`:3009 trên box khi không cần nữa.
 
 ## 4. Quyết định đã chốt
 
@@ -167,3 +170,20 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
     store (bẫy `$localeTag` → svelte-check error, đã sửa).
   - Verify: 7 test mới xanh, full handler 52.0s; svelte-check 0; Instabox
     `agycal-ts`:3009 — đủ case xanh (chi tiết ở plan §5).
+- 2026-11-30 (P8 vi.json, chưa commit):
+  - `internal/i18n/locales/vi.json` mới: dịch tay đủ 191 key từ en.json
+    (draft chưa review người bản xứ — đúng trạng thái chung của mọi locale
+    non-en, xem CLAUDE.md i18n note).
+  - Bẫy CLDR: month_short của vi phải là "Tháng 1..Tháng 12" (Intl vi), không
+    phải "thg N" — `TestDateTablesMatchCLDR` bắt được ngay lần chạy đầu.
+    dow "Th 2..Th 7" + "CN"; `clock_format: 24h`; `date_format` "%[1]s,
+    %[2]d %[3]s, %[4]d".
+  - Không sửa code: init() glob `locales/*.json`, switcher lấy tên từ
+    `display.Self.Name` (hiển thị "Tiếng Việt"), matcher nhận vi từ
+    Accept-Language.
+  - Verify: `go test ./internal/i18n` 0.67s (same-keys + printf parity +
+    CLDR) + handler full 56.7s xanh; runtime thật: binary local :3011,
+    setup + ET + rule → `GET /book/vi-demo?lang=vi` ra tiếng Việt
+    (Xác nhận đặt lịch/Họ tên/Gặp trực tiếp/30 phút/Tháng N/Tiếng Việt
+    trong switcher); `Accept-Language: vi-VN` → vi; không header → en;
+    gate layout PASS (978 file).

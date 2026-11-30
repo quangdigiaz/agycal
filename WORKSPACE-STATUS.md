@@ -6,6 +6,20 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P8 vi.json DONE, verify thật server local):**
+`internal/i18n/locales/vi.json` mới, đủ 191 key khớp en.json (guard
+same-keys + printf-verb parity xanh), bảng ngày/tháng/clock khớp CLDR qua
+`TestDateTablesMatchCLDR` (dow "Th 2..CN", month "Tháng 1..12",
+`clock_format: 24h`, `date_format` "%[1]s, %[2]d %[3]s, %[4]d"). Không đụng
+code — loader glob `locales/*.json`, switcher lấy tên từ CLDR ("Tiếng
+Việt"). Verify thật: build binary, chạy local :3011, `POST /v1/setup` →
+tạo ET + rule → `GET /book/vi-demo?lang=vi` trả tiếng Việt (Confirm/Họ
+tên/Gặp trực tiếp/30 phút/Tháng N/switcher); `Accept-Language: vi-VN` cũng
+resolve vi; không header → en. `go test ./internal/i18n` 0.67s + handler
+56.7s xanh; gate layout PASS. **P8 đóng — hết chuỗi port D8.** Còn mở:
+commit + push 6 commit đang ahead origin (chờ anh duyệt); container
+`agycal-notes`:3008 + `agycal-ts`:3009 còn chạy trên box.
+
 **2026-11-30 (đêm — P7 availability troubleshooter DONE, verify thật trên
 Instabox):** commit `5a233bf`. `GET /v1/event-types/{slug}/troubleshoot?date`
 (RequireAuth, owner/host/admin/watcher) giải thích một ngày theo nguồn:
