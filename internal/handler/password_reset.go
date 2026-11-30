@@ -39,6 +39,9 @@ func (h *Handler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 	if email != "" {
+		if !h.allowEmailSend(w, "password-reset", email) {
+			return
+		}
 		var userID string
 		var archivedAt sql.NullString
 		var emailLogin int
@@ -149,17 +152,31 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if _, err := h.db.ExecContext(r.Context(),
+	// Unauthenticated request, so there is no current session to preserve — revoke
+	// everything (a compromised session or MCP bearer token must not survive the
+	// reset) in the same transaction as the password update, then sign in.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "password reset: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(r.Context(),
 		`UPDATE users SET password_hash = ? WHERE id = ?`, string(newHash), userID); err != nil {
 		h.logger.ErrorContext(r.Context(), "password reset: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// Unauthenticated request, so there is no current session to preserve — revoke
-	// everything (a compromised session must not survive the reset), then sign in.
-	if _, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		h.logger.ErrorContext(r.Context(), "password reset: revoke sessions", "error", err, "user_id", userID)
+	if err := revokeCredentials(r.Context(), tx, userID, ""); err != nil {
+		h.logger.ErrorContext(r.Context(), "password reset: revoke credentials", "error", err, "user_id", userID)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "password reset: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 	if err := h.createSession(r.Context(), w, userID); err != nil {
 		// The password IS reset; only the convenience sign-in failed. The login

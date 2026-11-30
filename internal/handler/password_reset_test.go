@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -237,5 +238,94 @@ func TestPasswordReset_revokesOldSessions(t *testing.T) {
 	}
 	if ids[0] == "old1" || ids[0] == "old2" {
 		t.Errorf("pre-reset session %q survived the reset", ids[0])
+	}
+}
+
+// seedOAuthToken inserts an MCP OAuth row whose token_hash is the real SHA-256 of
+// rawToken — the same hash VerifyMCPBearer computes — so the bearer can be
+// exercised end-to-end. refreshHash seeds the refresh grant column.
+func seedOAuthToken(t *testing.T, db *sql.DB, id, rawToken, refreshHash, userID string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(rawToken))
+	if _, err := db.Exec(`
+		INSERT INTO oauth_access_tokens (id, token_hash, refresh_hash, client_id, user_id, expires_at, created_at)
+		VALUES (?, ?, ?, 'client-1', ?, ?, ?)`,
+		id, hex.EncodeToString(sum[:]), refreshHash, userID,
+		time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339),
+		time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed oauth token %s: %v", id, err)
+	}
+}
+
+func TestPasswordResetRevokesOAuthTokens(t *testing.T) {
+	h, db := newTestHandlerDB(t)
+	seedPasswordUser(t, db, "u1", "a@example.com", "oldpassword", 1)
+	seedOAuthToken(t, db, "tok1", "mcp-access-raw-1", "refreshhash1", "u1")
+	seedOAuthToken(t, db, "tok2", "mcp-access-raw-2", "refreshhash2", "u1")
+
+	// Baseline: the bearer authenticates before the reset.
+	if info, err := h.VerifyMCPBearer(context.Background(), "mcp-access-raw-1", nil); err != nil || info.UserID != "u1" {
+		t.Fatalf("pre-reset VerifyMCPBearer = %+v, %v; want u1", info, err)
+	}
+	seedResetToken(t, db, "oauthtok", "u1", time.Now().Add(time.Hour))
+
+	rec := httptest.NewRecorder()
+	h.ResetPassword(rec, resetReq("oauthtok", "newpassword1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset: got %d; want 200 — %s", rec.Code, rec.Body.String())
+	}
+
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM oauth_access_tokens WHERE user_id = 'u1'`).Scan(&n) //nolint:errcheck
+	if n != 0 {
+		t.Errorf("oauth_access_tokens rows for u1 = %d; want 0 (access + refresh grants revoked)", n)
+	}
+	if _, err := h.VerifyMCPBearer(context.Background(), "mcp-access-raw-1", nil); err == nil {
+		t.Error("stolen MCP bearer still validates after password reset")
+	}
+	// The reset signs the user straight in, so exactly one (fresh) session remains.
+	if n := countSessions(t, db, "u1"); n != 1 {
+		t.Errorf("sessions after reset = %d; want exactly the fresh one", n)
+	}
+}
+
+func TestChangePasswordRevokesOAuth(t *testing.T) {
+	h, db := newTestHandlerDB(t)
+	seedPasswordUser(t, db, "u1", "a@example.com", "oldpassword", 1)
+	caller := seedSessionID(t, db, "sess-caller", "u1")
+	seedSessionID(t, db, "sess-laptop", "u1")
+	seedOAuthToken(t, db, "tok1", "mcp-access-raw", "refreshhash1", "u1")
+
+	body := `{"current_password":"oldpassword","new_password":"newpassword1"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/users/me/password", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: "calnode_session", Value: caller})
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.ChangePassword)(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("change password: got %d; want 200 — %s", rec.Code, rec.Body.String())
+	}
+
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM oauth_access_tokens WHERE user_id = 'u1'`).Scan(&n) //nolint:errcheck
+	if n != 0 {
+		t.Errorf("oauth_access_tokens rows for u1 = %d; want 0", n)
+	}
+	if _, err := h.VerifyMCPBearer(context.Background(), "mcp-access-raw", nil); err == nil {
+		t.Error("stolen MCP bearer still validates after password change")
+	}
+	// The calling session is spared; the other device is not.
+	var ids []string
+	rows, err := db.Query(`SELECT id FROM sessions WHERE user_id = 'u1'`) //nolint:errcheck
+	if err != nil {
+		t.Fatalf("list sessions: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		rows.Scan(&id) //nolint:errcheck
+		ids = append(ids, id)
+	}
+	if len(ids) != 1 || ids[0] != "sess-caller" {
+		t.Errorf("sessions after change = %v; want only the calling session", ids)
 	}
 }

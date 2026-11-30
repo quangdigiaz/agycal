@@ -37,6 +37,28 @@ func (h *Handler) createSession(ctx context.Context, w http.ResponseWriter, user
 	return nil
 }
 
+// revokeCredentials deletes a user's sessions and MCP OAuth access tokens inside
+// tx. keepSessionID ("" = revoke everything) spares one session row — the
+// password-change path keeps the session the caller just authenticated with.
+// oauth_access_tokens carries the refresh grant as a column (refresh_hash), so
+// deleting its rows kills access AND refresh tokens; there is no separate
+// refresh table. Used wherever a credential-destroying change commits in the
+// same transaction as the change itself, so a half-applied update can't leave a
+// stolen token alive.
+func revokeCredentials(ctx context.Context, tx *sql.Tx, userID, keepSessionID string) error {
+	var err error
+	if keepSessionID == "" {
+		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+	} else {
+		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepSessionID)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM oauth_access_tokens WHERE user_id = ?`, userID)
+	return err
+}
+
 // RevokeAllSessions handles POST /v1/auth/sessions/revoke-all.
 //
 // Body: `{"user_id": "..."}`, optional.

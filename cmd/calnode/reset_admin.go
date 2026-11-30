@@ -46,7 +46,18 @@ func runResetAdmin(args []string) {
 		os.Exit(1)
 	}
 
-	res, err := database.Exec(
+	// One transaction: password update + revocation of every session and MCP OAuth
+	// token the user holds. The HTTP paths do the same via handler.revokeCredentials
+	// (not importable here — cmd can't reach handler internals). oauth_access_tokens
+	// holds the refresh grant as a column, so deleting its rows covers both.
+	tx, err := database.Begin()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: begin transaction: %v\n", err)
+		os.Exit(1)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	res, err := tx.Exec(
 		`UPDATE users SET password_hash = ?, email_login = 1 WHERE email = ?`,
 		string(hash), email)
 	if err != nil {
@@ -58,6 +69,19 @@ func runResetAdmin(args []string) {
 		fmt.Fprintf(os.Stderr, "error: no user found with email %q\n", email)
 		os.Exit(1)
 	}
+	for _, q := range []string{
+		`DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = ?)`,
+		`DELETE FROM oauth_access_tokens WHERE user_id = (SELECT id FROM users WHERE email = ?)`,
+	} {
+		if _, err := tx.Exec(q, email); err != nil {
+			fmt.Fprintf(os.Stderr, "error: revoke credentials failed: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: commit failed: %v\n", err)
+		os.Exit(1)
+	}
 
-	fmt.Printf("password reset for %s — they can now log in with email + new password\n", email)
+	fmt.Printf("password reset for %s — all sessions and MCP tokens revoked; they can now log in with email + new password\n", email)
 }

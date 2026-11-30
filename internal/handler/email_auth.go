@@ -123,30 +123,40 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if _, err := h.db.ExecContext(r.Context(),
+	// The session spared is the one the caller authenticated with — they just proved
+	// the current password, so they stay signed in. Every other credential goes in
+	// the same transaction as the password update: without this, a compromised
+	// session cookie or MCP bearer token survives the standard "change your
+	// password" remediation for up to its full TTL, since changing the password
+	// hash alone touches neither table.
+	var keepSessionID string
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		keepSessionID = c.Value
+	}
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "change password: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(r.Context(),
 		`UPDATE users SET password_hash = ? WHERE id = ?`, string(newHash), user.ID); err != nil {
 		h.logger.ErrorContext(r.Context(), "change password: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	h.revokeOtherSessions(r, user.ID)
+	if err := revokeCredentials(r.Context(), tx, user.ID, keepSessionID); err != nil {
+		h.logger.ErrorContext(r.Context(), "change password: revoke credentials", "error", err, "user_id", user.ID)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "change password: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// revokeOtherSessions deletes every session row for userID except the one the current
-// request is authenticated with (if any — an API-key-authenticated request has none to
-// keep). Called after a password change: without this, a compromised session cookie
-// survives the standard "change your password" remediation for up to the session's
-// full TTL, since changing the password hash alone doesn't touch the sessions table.
-func (h *Handler) revokeOtherSessions(r *http.Request, userID string) {
-	var currentSessionID string
-	if c, err := r.Cookie(sessionCookieName); err == nil {
-		currentSessionID = c.Value
-	}
-	if _, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM sessions WHERE user_id = ? AND id != ?`, userID, currentSessionID); err != nil {
-		h.logger.ErrorContext(r.Context(), "revoke other sessions", "error", err, "user_id", userID)
-	}
 }
 
 // AdminSetPassword handles POST /v1/users/{id}/password — admin resets another
@@ -213,18 +223,32 @@ func (h *Handler) AdminSetPassword(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if _, err := h.db.ExecContext(r.Context(),
+	// targetID is never the caller (checked above), so there's no "current session" to
+	// preserve — revoke every session and MCP bearer token the target holds in the
+	// same transaction, same reasoning as ChangePassword.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "admin set password: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(r.Context(),
 		`UPDATE users SET password_hash = ?, email_login = 1 WHERE id = ?`,
 		string(newHash), targetID); err != nil {
 		h.logger.ErrorContext(r.Context(), "admin set password: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// targetID is never the caller (checked above), so there's no "current session" to
-	// preserve — revoke every session the target holds, same reasoning as ChangePassword.
-	if _, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM sessions WHERE user_id = ?`, targetID); err != nil {
-		h.logger.ErrorContext(r.Context(), "admin set password: revoke sessions", "error", err, "user_id", targetID)
+	if err := revokeCredentials(r.Context(), tx, targetID, ""); err != nil {
+		h.logger.ErrorContext(r.Context(), "admin set password: revoke credentials", "error", err, "user_id", targetID)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "admin set password: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
