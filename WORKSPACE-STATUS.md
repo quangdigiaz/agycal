@@ -6,6 +6,18 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P5 SMS DONE, verify thật trên Instabox):** commits
+`c84d381` + `e06c5ff`. Migration 00079, `internal/sms` (log/webhook/twilio,
+billed-segment), job `sms.send` + `sms_log` + daily segment cap, settings
+`/v1/settings/sms`, UI ET editor. Follow-up `sms_phone`: tách khỏi `phone`
+(phone = chọn location gọi điện; sms_phone = delivery-only, fallback phone),
+`sms_opt_in` trong public payload + BookPage, ô SĐT SMS optional ở
+book.html + embed.js, key `sms_phone_number` ×12 locale. Docker verify thật
+(`agycal-sms`:3007): book `sms_phone` → webhook nhận confirmation `sent`;
+reminder job pending đúng 24h; `daily_limit` cạn → `skipped`; ET
+phone_outbound chỉ nhập `phone` → SMS đi theo phone; `sms_phone` xấu → 400.
+**P5 đóng.** Còn mở: P6 host-only notes / P7 troubleshooter / P8 `vi.json` (D8).
+
 **2026-11-30 (đêm — P5 SMS đã code xong, chưa verify Instabox):** commit
 `c84d381` port SMS confirmations/reminders (migration 00079, `internal/sms`
 provider log/webhook/twilio, job `sms.send` + `sms_log` + daily segment cap,

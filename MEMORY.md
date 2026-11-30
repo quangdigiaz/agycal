@@ -40,14 +40,11 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Port P2: resources/rooms | ✅ | Verify thật Instabox (0030315 + follow-ups c2cae40/a4e8345) |
 | Port P3a: frequency limits | ✅ | Verify thật Instabox (e195ff9) |
 | Port P3b: watcher teams | ✅ | Verify thật Instabox (9a5ae97) |
-| Port P5: SMS confirm/remind | 🟡 | Code xong (c84d381 + follow-up sms_phone chưa commit); chưa verify Instabox |
+| Port P5: SMS confirm/remind | ✅ | Verify thật Instabox (c84d381 + e06c5ff) |
 
 ## 3. Việc kế tiếp
 
-1. **P5 — chốt**: commit follow-up `sms_phone`, build image + verify thật trên
-   Instabox theo plan `_tasks/plans/2026-11-30_sms.md` §3 (webhook provider →
-   receiver; booking có phone → confirm SMS log + reminder job; cạn limit → skip).
-2. Các gap tiếp theo trong research: host-only notes (P6),
+1. Các gap tiếp theo trong research: host-only notes (P6),
    availability troubleshooter (P7), `vi.json` (P8, cuối theo D8).
 
 ## 4. Quyết định đã chốt
@@ -128,5 +125,13 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
     valid phone" (đã log trong sms_log), đúng thiết kế.
   Verify local: `go build ./...` OK, `go vet` handler+booking+i18n OK,
   `go test` handler 50.2s / booking / worker 2.8s / i18n / sms xanh,
-  `node tools/check-layout.mjs` PASS. **Chưa verify**: Docker Instabox +
-  luồng SMS thật (webhook provider).
+  `node tools/check-layout.mjs` PASS.
+  - Verify thật Instabox (image `agycal:test`, container `agycal-sms`:3007,
+    code ở commit e06c5ff, webhook provider → python receiver trên docker0):
+    setup → availability → ET sms flags (`sms_opt_in: true` trong public
+    payload) → booking `sms_phone=+8490...` **201** → webhook nhận
+    `{kind:"confirmation", to:"+8490..."}` → `sms_log` status `sent`; job
+    reminder `sms.send` pending đúng 24h trước slot; `daily_limit=1` →
+    booking kế **skipped** `daily segment limit reached`; ET phone_outbound
+    book chỉ với `phone` → SMS gửi đúng số phone (fallback); `sms_phone`
+    sai format → **400** `invalid telephone number`.

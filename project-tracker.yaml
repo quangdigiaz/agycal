@@ -105,18 +105,17 @@ phases:
 
   - id: phase-7-port-sms
     name: "Phase 7 — Port P5: SMS confirmations + reminders (clean-room từ spec calrs)"
-    status: in_progress
+    status: done
     priority: p0
     notes: >
-      Plan _tasks/plans/2026-11-30_sms.md. Commit c84d381: migration 00079
-      (booking_attendees.phone, ET sms_confirmation/sms_reminders, provider
-      config trên server_settings, sms_log), internal/sms (log/webhook/twilio,
-      đếm billed segment), job sms.send qua bảng jobs + daily segment cap,
-      settings /v1/settings/sms, UI ET editor. Follow-up chưa commit: tách
-      sms_phone (delivery-only) khỏi phone (chọn location), fallback phone →
-      sms; sms_opt_in trong public payload + BookPage; ô SĐT SMS optional ở
-      book.html + embed.js; key sms_phone_number ×12 locale. Verify local:
-      build/vet/test xanh (handler 50.2s, worker 2.8s), gate layout PASS.
-      Còn mở: commit follow-up + verify thật Instabox (webhook receiver,
-      confirm SMS log, reminder job, cạn daily limit → skip); sau đó P6
+      Plan _tasks/plans/2026-11-30_sms.md (DONE). Commits c84d381 + e06c5ff:
+      migration 00079 (booking_attendees.phone, ET sms_confirmation/
+      sms_reminders, provider config trên server_settings, sms_log),
+      internal/sms (log/webhook/twilio, billed segments), job sms.send +
+      daily segment cap, settings /v1/settings/sms, UI ET editor; sms_phone
+      delivery-only tách khỏi phone + fallback, sms_opt_in public payload,
+      ô SĐT SMS ở book.html + embed.js, key sms_phone_number ×12 locale.
+      Docker verify thật Instabox (agycal-sms:3007): webhook nhận
+      confirmation sent, reminder job pending 24h, daily limit cạn →
+      skipped, fallback phone→sms OK, sms_phone xấu → 400. Còn mở: P6
       host-only notes / P7 troubleshooter / P8 vi.json.
