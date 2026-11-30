@@ -39,6 +39,7 @@ type Worker struct {
 	handlers            map[string]func(context.Context, string) error // custom job types (e.g. notetaker)
 	webhookAllowedCIDRs []*net.IPNet                                   // WEBHOOK_ALLOWED_CIDRS — also passed to the SMS webhook sender
 	encKey              [32]byte                                       // decrypts server_settings *_enc secrets (e.g. sms_twilio_token_enc)
+	encKeySet           bool                                           // WithEncKey was called — gates the boot-time SMS token sweep
 	done                chan struct{}
 }
 
@@ -75,7 +76,7 @@ func WithWebhookAllowedCIDRs(allowed []*net.IPNet) func(*Worker) {
 // columns (e.g. sms_twilio_token_enc). A zero key matches secret.ParseKey("")
 // — fine for dev/test, where encryption is effectively keyed by zero too.
 func WithEncKey(key [32]byte) func(*Worker) {
-	return func(w *Worker) { w.encKey = key }
+	return func(w *Worker) { w.encKey, w.encKeySet = key, true }
 }
 
 // WithMailer configures the mailer used to send reminder emails.
@@ -107,7 +108,74 @@ func New(db *sql.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Wo
 	for _, o := range opts {
 		o(w)
 	}
+	w.sweepLegacySMSTokens(context.Background())
 	return w
+}
+
+// sweepLegacySMSTokens eagerly runs the lazy sms_twilio_token →
+// sms_twilio_token_enc migration (see loadSMSConfig) over every server_settings
+// row once at startup. Without it an install that stores a token but never
+// sends an SMS keeps the cleartext — and every Litestream backup carries it —
+// indefinitely. Migration 00085 blanks rows whose _enc is already populated;
+// this sweep handles the rows still waiting for their first job.
+//
+// Fail closed: without an encryption key the plaintext is left alone (and
+// loadSMSConfig's lazy path stays the only migrator), because writing an
+// unkeyed "encryption" would be worse than no sweep.
+func (w *Worker) sweepLegacySMSTokens(ctx context.Context) {
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT id, sms_twilio_token, sms_twilio_token_enc
+		FROM server_settings
+		WHERE sms_twilio_token != ''`)
+	if err != nil {
+		w.logger.WarnContext(ctx, "worker: sms token sweep: query", "error", err)
+		return
+	}
+	type row struct {
+		id, legacy, enc string
+	}
+	var pending []row
+	for rows.Next() {
+		var r row
+		var id int64
+		if err := rows.Scan(&id, &r.legacy, &r.enc); err != nil {
+			w.logger.WarnContext(ctx, "worker: sms token sweep: scan", "error", err)
+			continue
+		}
+		r.id = fmt.Sprintf("%d", id)
+		pending = append(pending, r)
+	}
+	rows.Close() // #nosec G104 -- fully consumed
+
+	for _, r := range pending {
+		if r.enc != "" {
+			// Encryption already happened (lazy path or a settings save);
+			// only the plaintext column still needs blanking — no key needed.
+			if _, err := w.db.ExecContext(ctx,
+				`UPDATE server_settings SET sms_twilio_token = '' WHERE id = ?`, r.id); err != nil {
+				w.logger.WarnContext(ctx, "worker: sms token sweep: blank plaintext", "error", err)
+			}
+			continue
+		}
+		if !w.encKeySet {
+			w.logger.WarnContext(ctx,
+				"worker: sms token sweep: plaintext twilio token present but no encryption key configured; leaving legacy column untouched")
+			continue
+		}
+		enc, err := secret.Encrypt(w.encKey, r.legacy)
+		if err != nil {
+			w.logger.WarnContext(ctx, "worker: sms token sweep: encrypt", "error", err)
+			continue
+		}
+		// Conditional on the plaintext still matching what we read, so a
+		// concurrent settings save is never clobbered.
+		if _, err := w.db.ExecContext(ctx, `
+			UPDATE server_settings
+			SET sms_twilio_token_enc = ?, sms_twilio_token = ''
+			WHERE id = ? AND sms_twilio_token = ?`, enc, r.id, r.legacy); err != nil {
+			w.logger.WarnContext(ctx, "worker: sms token sweep: update", "error", err)
+		}
+	}
 }
 
 // Run polls for pending jobs every 5 seconds until ctx is cancelled.
@@ -451,6 +519,54 @@ func (w *Worker) loadSMSConfig(ctx context.Context) (sms.Config, int, error) {
 	return c, dailyLimit, nil
 }
 
+// Per-recipient cooldown (M11): the global daily segment cap does nothing for
+// an anonymous booker aiming confirmations at one victim phone. Sends to the
+// same normalized number are limited to a minimum spacing and an hourly cap.
+const (
+	smsRecipientMinInterval = 5 * time.Minute
+	smsRecipientMaxPerHour  = 3
+)
+
+// smsRecipientOnCooldown reports whether a send to phone would violate the
+// per-recipient cooldown, by replaying the last hour of sms_log (already the
+// table of record for sends — no new table, and skipped/failed rows don't
+// count against the victim's quota). Numbers are compared digits-only so
+// "+1 (555) 123-4567" and "+15551234567" are the same recipient.
+func (w *Worker) smsRecipientOnCooldown(ctx context.Context, phone string, now time.Time) (bool, error) {
+	norm := sms.NormalizePhone(phone)
+	since := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT to_phone, created_at FROM sms_log
+		WHERE status = 'sent' AND created_at >= ?`, since)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	sent := 0
+	var last time.Time
+	for rows.Next() {
+		var to, createdAt string
+		if err := rows.Scan(&to, &createdAt); err != nil {
+			return false, err
+		}
+		if sms.NormalizePhone(to) != norm {
+			continue
+		}
+		sent++
+		if t, err := time.Parse(time.RFC3339Nano, createdAt); err == nil && t.After(last) {
+			last = t
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if sent >= smsRecipientMaxPerHour {
+		return true, nil
+	}
+	return !last.IsZero() && now.Sub(last) < smsRecipientMinInterval, nil
+}
+
 // smsSegmentsSentToday sums billed segments logged during the current UTC day —
 // the unit calrs-style daily limits count in.
 func (w *Worker) smsSegmentsSentToday(ctx context.Context, now time.Time) (int, error) {
@@ -506,6 +622,16 @@ func (w *Worker) sendSMS(ctx context.Context, payload string) error {
 	}
 	if !sms.ValidPhone(phone) {
 		w.logSMS(ctx, p.BookingID, phone, "", 0, cfg.Provider, "skipped", "no valid phone")
+		return nil
+	}
+	// Per-recipient cooldown — an anonymous booker must not be able to spam one
+	// victim's phone, even well under the global daily segment cap.
+	cool, err := w.smsRecipientOnCooldown(ctx, phone, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("worker: sms: recipient cooldown check: %w", err)
+	}
+	if cool {
+		w.logSMS(ctx, p.BookingID, phone, "", 0, cfg.Provider, "skipped", "recipient cooldown")
 		return nil
 	}
 

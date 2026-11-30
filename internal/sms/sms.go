@@ -60,6 +60,46 @@ func ValidPhone(s string) bool {
 	return true
 }
 
+// NormalizePhone reduces a phone number to digits only, so "+1 (555) 123-4567"
+// and "+15551234567" key the same recipient for the per-phone cooldown.
+func NormalizePhone(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// errBodyMax is the cap on provider error text kept in sms_log.error and
+// jobs.last_error — a provider can return tens of KB of HTML for one failure.
+const errBodyMax = 512
+
+// errBodySnippet bounds and sanitizes a provider error body before it is
+// stored: truncated to errBodyMax bytes (on a UTF-8 boundary) and stripped of
+// control characters so a hostile response cannot smuggle terminal escapes or
+// NULs into the log tables.
+func errBodySnippet(b []byte) string {
+	s := string(b)
+	if len(s) > errBodyMax {
+		s = s[:errBodyMax]
+		for !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
 // gsm7 is the set of characters a single SMS segment can carry at 7 bits.
 // Everything outside forces UCS-2 encoding with shorter segments.
 func isGSM7(r rune) bool {
@@ -172,7 +212,7 @@ func (s *Sender) sendTwilio(ctx context.Context, to, body string) error {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("sms: twilio returned %d: %s", resp.StatusCode, respBody)
+		return fmt.Errorf("sms: twilio returned %d: %s", resp.StatusCode, errBodySnippet(respBody))
 	}
 	return nil
 }

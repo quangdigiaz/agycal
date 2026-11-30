@@ -98,3 +98,43 @@ func TestWebhookProviderNon2xx(t *testing.T) {
 		t.Fatal("expected error on non-2xx")
 	}
 }
+
+// roundTripFunc lets tests stub the Twilio transport — api.twilio.com is
+// unreachable from tests, so the Sender's client is swapped after New.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// L13: provider error bodies were persisted verbatim (up to the 64KB read
+// cap) into sms_log.error / jobs.last_error. The stored string must be
+// truncated and stripped of control characters.
+func TestTwilioErrorBodyTruncatedAndSanitized(t *testing.T) {
+	huge := strings.Repeat("e", 70000) + "\x00\x01\x02\x1bTAIL"
+	s := New(Config{Provider: "twilio", TwilioSID: "s", TwilioToken: "t", TwilioFrom: "f"},
+		slog.Default(), loopbackAllow)
+	s.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(huge)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	err := s.Send(context.Background(), "+15551234567", "hi", "b1", "confirmation")
+	if err == nil {
+		t.Fatal("expected error on twilio 400")
+	}
+	msg := err.Error()
+	// 512-byte snippet + the "sms: twilio returned 400: " prefix (~26 chars).
+	if len(msg) > 512+64 {
+		t.Errorf("error length = %d; want bounded near 512", len(msg))
+	}
+	for _, r := range msg {
+		if r < 0x20 || r == 0x7f {
+			t.Fatalf("error contains control char %#U: %q", r, msg[:100])
+		}
+	}
+	if strings.Contains(msg, "TAIL") {
+		t.Error("error should be truncated before the tail marker")
+	}
+}
