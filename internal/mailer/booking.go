@@ -180,7 +180,7 @@ func inTZ(t time.Time, tz string, l *i18n.Locale) string {
 // calDetails is the shared "add to calendar" description for the link builders.
 func (d BookingData) calDetails() string {
 	s := d.Tf("email_booking_with", d.HostName)
-	if d.ManageURL != "" {
+	if d.ManageURL != "" && !d.HideManageLink {
 		s += "\n" + d.T("email_manage_this_booking") + " " + d.ManageURL
 	}
 	return s

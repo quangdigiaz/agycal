@@ -72,7 +72,11 @@ func (c *Client) freeBusyForConn(ctx context.Context, cn conn, body string) ([]s
 		if data == "" {
 			continue
 		}
-		for _, ev := range parseVEvents(data) {
+		evs, err := parseVEvents(ctx, data)
+		if err != nil {
+			return nil, err
+		}
+		for _, ev := range evs {
 			if ev.transparent || ev.cancelled || ev.start.IsZero() || !ev.end.After(ev.start) {
 				continue
 			}

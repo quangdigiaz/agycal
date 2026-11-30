@@ -38,7 +38,7 @@ func BuildICS(d BookingData, method string) []byte {
 	writeICSLine(&b, "DTEND:"+d.EndAt.UTC().Format(icsTimeLayout))
 	writeICSLine(&b, "SUMMARY:"+escapeICSText(d.EventTypeName))
 	desc := d.Tf("email_booking_with", d.HostName)
-	if d.ManageURL != "" {
+	if d.ManageURL != "" && !d.HideManageLink {
 		desc += "\n" + d.T("email_manage_this_booking") + " " + d.ManageURL
 	}
 	writeICSLine(&b, "DESCRIPTION:"+escapeICSText(desc))
@@ -89,15 +89,23 @@ func escapeICSText(s string) string {
 	s = strings.ReplaceAll(s, ";", `\;`)
 	s = strings.ReplaceAll(s, ",", `\,`)
 	s = strings.ReplaceAll(s, "\r\n", `\n`)
+	s = strings.ReplaceAll(s, "\r", `\n`)
 	s = strings.ReplaceAll(s, "\n", `\n`)
 	return s
 }
 
 // escapeICSParam quotes a property-parameter value (e.g. CN) so embedded spaces,
 // commas, or colons can't break parsing. Double quotes aren't allowed inside a
-// quoted param value, so they're stripped.
+// quoted param value, so they're stripped — along with CR/LF and other control
+// characters, which would otherwise let a booker-supplied name inject whole
+// content lines (new properties, even a second VEVENT) into the invite.
 func escapeICSParam(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, "") + `"`
+	return `"` + strings.Map(func(r rune) rune {
+		if r == '"' || r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s) + `"`
 }
 
 // writeICSLine appends a content line, folding it to ≤75 octets per RFC 5545 §3.1

@@ -1,8 +1,21 @@
 package caldav
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
+)
+
+// ErrICSTooLarge is returned when a VCALENDAR body exceeds the parse bounds in
+// unfold — a hostile or broken CalDAV server fails fast instead of grinding CPU.
+var ErrICSTooLarge = errors.New("caldav: ics payload too large")
+
+const (
+	// maxICSLineLen bounds one unfolded (logical) content line.
+	maxICSLineLen = 1 << 20 // 1 MiB
+	// maxICSLines bounds the total number of physical lines in a body.
+	maxICSLines = 50000
 )
 
 // icsEvent is the minimal slice of a VEVENT we need for conflict checking.
@@ -16,8 +29,11 @@ type icsEvent struct {
 // (or DURATION) into concrete times. It is deliberately small: it does NOT expand RRULEs —
 // FreeBusy asks the server to expand recurrence (CalDAV <C:expand>), so the events handed
 // here are already concrete instances. Unparseable events are skipped.
-func parseVEvents(data string) []icsEvent {
-	lines := unfold(data)
+func parseVEvents(ctx context.Context, data string) ([]icsEvent, error) {
+	lines, err := unfold(ctx, data)
+	if err != nil {
+		return nil, err
+	}
 	var out []icsEvent
 	var cur *icsEvent
 	var startDate bool
@@ -68,25 +84,54 @@ func parseVEvents(data string) []icsEvent {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // unfold joins RFC 5545 folded lines (a continuation line starts with a space or tab) and
-// returns the logical lines.
-func unfold(data string) []string {
+// returns the logical lines. Bounded: a body with more than maxICSLines physical lines,
+// or a single logical line longer than maxICSLineLen, fails with ErrICSTooLarge — the
+// previous "append to last string" version copied the whole accumulated line per
+// continuation (O(n²) on a hostile CalDAV response). ctx is checked per batch of lines.
+func unfold(ctx context.Context, data string) ([]string, error) {
 	raw := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
+	if len(raw) > maxICSLines {
+		return nil, ErrICSTooLarge
+	}
 	var out []string
-	for _, ln := range raw {
+	var cur strings.Builder
+	hasCur := false
+	flush := func() {
+		if hasCur {
+			out = append(out, cur.String())
+			cur.Reset()
+			hasCur = false
+		}
+	}
+	for i, ln := range raw {
+		if i&0xfff == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if ln == "" {
 			continue
 		}
-		if (ln[0] == ' ' || ln[0] == '\t') && len(out) > 0 {
-			out[len(out)-1] += ln[1:]
+		if (ln[0] == ' ' || ln[0] == '\t') && hasCur {
+			if cur.Len()+len(ln)-1 > maxICSLineLen {
+				return nil, ErrICSTooLarge
+			}
+			cur.WriteString(ln[1:])
 			continue
 		}
-		out = append(out, ln)
+		if len(ln) > maxICSLineLen {
+			return nil, ErrICSTooLarge
+		}
+		flush()
+		cur.WriteString(ln)
+		hasCur = true
 	}
-	return out
+	flush()
+	return out, nil
 }
 
 // splitLine splits a content line into (name, params, value): "DTSTART;TZID=X:200..." →
@@ -159,16 +204,19 @@ func parseICSDuration(v string) (time.Duration, bool) {
 	v = v[1:]
 	var total time.Duration
 	inTime := false
-	num := ""
+	num := 0
 	for _, r := range v {
 		switch {
 		case r == 'T':
 			inTime = true
 		case r >= '0' && r <= '9':
-			num += string(r)
+			num = num*10 + int(r-'0')
+			if num > 1<<40 { // durations beyond ~30k years are nonsense; reject before int overflow
+				return 0, false
+			}
 		default:
-			n := atoi(num)
-			num = ""
+			n := num
+			num = 0
 			switch r {
 			case 'W':
 				total += time.Duration(n) * 7 * 24 * time.Hour
@@ -203,3 +251,5 @@ func atoi(s string) int {
 	}
 	return n
 }
+
+

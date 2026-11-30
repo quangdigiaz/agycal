@@ -104,6 +104,56 @@ func TestBuildICS_foldsLongLines(t *testing.T) {
 	}
 }
 
+// A booker name containing CR/LF must not inject extra content lines into the
+// invite — control chars are stripped from parameter values.
+func TestBuildICS_StripsCRLF(t *testing.T) {
+	d := testBookingData()
+	d.OrganizerName = "Evil\r\nATTENDEE:mailto:x@y"
+	d.EventTypeName = "Call\rLOCATION:secret"
+	got := string(BuildICS(d, "REQUEST"))
+
+	for _, line := range strings.Split(strings.TrimRight(got, "\r\n"), "\r\n") {
+		if strings.HasPrefix(line, " ") {
+			continue // RFC 5545 continuation of the previous line
+		}
+		// The injected properties would appear as their own content lines.
+		if strings.HasPrefix(line, "ATTENDEE:") || strings.HasPrefix(line, "LOCATION:secret") {
+			t.Errorf("injected content line survived sanitising: %q\n---\n%s", line, got)
+		}
+	}
+	if strings.Contains(got, "Evil\r\n") || strings.Contains(got, "Call\r") {
+		t.Errorf("raw CR/LF made it into the ICS:\n%s", got)
+	}
+}
+
+// HideManageLink (set for host notifications) must keep the booker's manage
+// token out of the host's invite.ics too — the DESCRIPTION embedded it.
+func TestBuildICS_HideManageLink(t *testing.T) {
+	d := testBookingData()
+	d.ManageURL = "https://calnode.example.com/manage/secrettoken123"
+
+	d.HideManageLink = true
+	hidden := string(BuildICS(d, "REQUEST"))
+	if strings.Contains(hidden, "/manage/") || strings.Contains(hidden, "secrettoken123") {
+		t.Errorf("HideManageLink=true still leaks the manage URL into the ICS:\n%s", hidden)
+	}
+
+	d.HideManageLink = false
+	shown := string(BuildICS(d, "REQUEST"))
+	if !strings.Contains(shown, "secrettoken123") {
+		t.Errorf("HideManageLink=false dropped the manage URL:\n%s", shown)
+	}
+
+	// The same leak existed in the "add to calendar" link bodies (calDetails).
+	d.HideManageLink = true
+	if u := d.GoogleCalURL(); strings.Contains(u, "secrettoken123") {
+		t.Errorf("HideManageLink=true leaks manage token into GoogleCalURL: %s", u)
+	}
+	if u := d.OutlookCalURL(); strings.Contains(u, "secrettoken123") {
+		t.Errorf("HideManageLink=true leaks manage token into OutlookCalURL: %s", u)
+	}
+}
+
 func TestSendConfirmationToAttendee_attachesICSWhenFlagged(t *testing.T) {
 	cap := &captureMailer{}
 	d := testBookingData()
