@@ -1,6 +1,8 @@
 package slots_test
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,50 @@ func startTimes(s []slots.Slot) []time.Time {
 }
 
 // ─── basic slot generation ───────────────────────────────────────────────────
+
+// cancelOnSecondDay makes mid-loop cancellation deterministic without timing races.
+type cancelOnSecondDay struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *cancelOnSecondDay) Err() error {
+	c.checks++
+	if c.checks == 2 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestGenerateDetailed_cancelledMidLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mid := &cancelOnSecondDay{Context: ctx, cancel: cancel}
+	_, err := slots.GenerateDetailed(slots.Request{
+		Context:  mid,
+		Event:    slots.EventConfig{DurationMinutes: 30, SlotIntervalMinutes: 30},
+		DateFrom: utcDate(1, 1, 1), DateTo: utcDate(9999, 12, 31),
+		BookerTZ: time.UTC,
+	}, slots.Extras{})
+	if !errors.Is(err, context.Canceled) || mid.checks != 2 {
+		t.Fatalf("error = %v, day checks = %d; want context.Canceled after two days", err, mid.checks)
+	}
+}
+
+func TestGenerateDetailed_cancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := slots.GenerateDetailed(slots.Request{
+		Context:  ctx,
+		Event:    slots.EventConfig{DurationMinutes: 30, SlotIntervalMinutes: 30},
+		DateFrom: utcDate(1, 1, 1), DateTo: utcDate(9999, 12, 31),
+		BookerTZ: time.UTC,
+	}, slots.Extras{Taken: true})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v; want context.Canceled", err)
+	}
+}
 
 func TestGenerate_basicMonday(t *testing.T) {
 	// Host: UTC, Mon 09:00-11:00, 30-min duration, 30-min interval.

@@ -1,6 +1,7 @@
 package slots
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -45,6 +46,8 @@ type Slot struct {
 
 // Request is the complete input to Generate.
 type Request struct {
+	// Context stops generation when the caller disconnects; nil means Background.
+	Context  context.Context
 	Event    EventConfig
 	Hosts    []HostAvailability
 	DateFrom time.Time      // inclusive; only the UTC date portion is used
@@ -241,7 +244,14 @@ func generate(req Request, want Extras) (Result, error) {
 func hostsByStart(req Request, p params, applyBusy bool, belowNotice map[time.Time]map[string]bool) (map[time.Time]map[string]bool, error) {
 	perStart := make(map[time.Time]map[string]bool)
 
+	ctx := req.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for d := p.dateFrom; !d.After(p.dateTo); d = d.AddDate(0, 0, 1) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for _, host := range req.Hosts {
 			windows, err := resolveDay(host.Location, d, host.Rules, host.Overrides)
 			if err != nil {

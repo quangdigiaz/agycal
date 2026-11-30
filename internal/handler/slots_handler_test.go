@@ -5,6 +5,29 @@ import (
 	"time"
 )
 
+func TestGetSlots_ClampsRange(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	today := now.Truncate(24 * time.Hour)
+	for _, tc := range []struct {
+		name                string
+		from                string
+		maxFuture, wantDays int
+	}{
+		{"ancient start", "0001-01-01", 60, 60},
+		{"yesterday", "2026-06-14", 60, 60},
+		{"unlimited", "0001-01-01", 0, 365},
+		{"oversized setting", "0001-01-01", 1000000, 366},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Exercise the parser used by GetSlots before availability is loaded.
+			from, to, ok := parseDateRangeStr(tc.from, "9999-12-31", now, tc.maxFuture)
+			if !ok || !from.Equal(today) || !to.Equal(today.AddDate(0, 0, tc.wantDays)) {
+				t.Fatalf("range = %v .. %v, ok=%v; want today .. today+%d", from, to, ok, tc.wantDays)
+			}
+		})
+	}
+}
+
 func TestParseDateRange_zeroMaxFuture_defaultsToOneYear(t *testing.T) {
 	// MaxFutureDays=0 must be treated as 365, not 0, so omitting to= gives a
 	// full-year window rather than collapsing to today.

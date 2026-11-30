@@ -262,6 +262,7 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 	}
 
 	req := slots.Request{
+		Context: ctx,
 		Event: slots.EventConfig{
 			DurationMinutes:     et.DurationMinutes,
 			SlotIntervalMinutes: et.SlotIntervalMinutes,
@@ -684,7 +685,9 @@ func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string
 // parseDateRangeStr resolves from/to date strings (either may be "") to UTC-midnight times.
 // Returns (from, to, ok). ok=false means the params were malformed.
 // maxFutureDays=0 is treated as 365 (no configured limit). The resolved
-// cap is always enforced on the to= param to prevent CPU-DoS via far-future dates.
+// cap is always enforced on to= and past from= dates are moved to today.
+// A hard 366-day ceiling bounds work even for oversized max_future_days settings;
+// smaller configured horizons (and the existing 365-day default) still apply.
 func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) (time.Time, time.Time, bool) {
 	today := now.UTC().Truncate(24 * time.Hour)
 
@@ -692,6 +695,10 @@ func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) 
 	effectiveMax := maxFutureDays
 	if effectiveMax <= 0 {
 		effectiveMax = 365
+	}
+	const maxRangeDays = 366
+	if effectiveMax > maxRangeDays {
+		effectiveMax = maxRangeDays
 	}
 	cap := today.AddDate(0, 0, effectiveMax)
 
@@ -705,6 +712,9 @@ func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) 
 		if err != nil {
 			return time.Time{}, time.Time{}, false
 		}
+	}
+	if dateFrom.Before(today) {
+		dateFrom = today
 	}
 	if toStr == "" {
 		dateTo = cap
