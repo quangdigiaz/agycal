@@ -1602,7 +1602,29 @@
       "hosts": "Hosts",
       "notifications": "Notifications",
       "questions": "Questions",
-      "embed": "Embed"
+      "embed": "Embed",
+      "troubleshoot": "Troubleshoot"
+    },
+    "troubleshoot": {
+      "title": "Availability troubleshooter",
+      "hint": "Pick a date to see why slots are or aren't offered: the host's weekly rules, date overrides, busy events, booking caps and the minimum-notice window.",
+      "date": "Date",
+      "loading": "Loading…",
+      "noticeBlocks": "This whole day sits inside the {minutes}-minute minimum-notice window, so every start is withheld.",
+      "weeklyRules": "Weekly rules",
+      "override": "Date override",
+      "dayOff": "Day off / blocked",
+      "workWindows": "Working windows",
+      "busy": "Busy",
+      "none": "none",
+      "degraded": "external calendar check failed",
+      "limits": "Frequency limits",
+      "bookableSlots": "Bookable slots ({count})",
+      "source": {
+        "booking": "booking",
+        "calendar": "external calendar",
+        "resource": "shared resource"
+      }
     },
     "readOnly": {
       "banner": "created this event type.",

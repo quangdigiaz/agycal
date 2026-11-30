@@ -64,9 +64,56 @@
 		{ id: 'hosts' as const, label: $t('eventTypeEditor.tabs.hosts') },
 		{ id: 'notifications' as const, label: $t('eventTypeEditor.tabs.notifications') },
 		{ id: 'questions' as const, label: $t('eventTypeEditor.tabs.questions') },
-		{ id: 'embed' as const, label: $t('eventTypeEditor.tabs.embed') }
+		{ id: 'embed' as const, label: $t('eventTypeEditor.tabs.embed') },
+		{ id: 'troubleshoot' as const, label: $t('eventTypeEditor.tabs.troubleshoot') }
 	]);
 	let activeTab = $state<(typeof TABS)[number]['id']>('general');
+
+	// ── Troubleshoot tab ────────────────────────────────────────────────────
+	// Why-is-this-day-empty diagnosis for one date, broken down by cause
+	// (weekly rules / override / busy / caps / notice). Loaded lazily per date.
+	type TsInterval = { start: string; end: string; source?: string };
+	type TsHost = {
+		id: string; name: string; role: string; timezone: string;
+		weekly_rules: string[];
+		override: { is_available: boolean; start: string; end: string } | null;
+		work_windows: TsInterval[]; busy: TsInterval[]; degraded?: boolean;
+	};
+	type TsResult = {
+		date: string;
+		hosts: TsHost[];
+		slots: { start: string; end: string; host_ids: string[] }[];
+		resource_busy?: TsInterval[];
+		limits?: { window: string; cap: number; used?: number; used_per_host?: Record<string, number> }[];
+		min_notice: { minutes: number; blocks_date: boolean };
+	};
+	let tsDate = $state(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
+	let tsData = $state<TsResult | null>(null);
+	let tsLoading = $state(false);
+	let tsError = $state('');
+
+	async function loadTroubleshoot() {
+		if (!et?.slug || !tsDate) return;
+		tsLoading = true;
+		tsError = '';
+		try {
+			tsData = await api.get<TsResult>(
+				`/v1/event-types/${et.slug}/troubleshoot?date=${tsDate}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')}`
+			);
+		} catch (e) {
+			tsData = null;
+			tsError = e instanceof Error ? e.message : String(e);
+		} finally {
+			tsLoading = false;
+		}
+	}
+	const tsFmt = (iso: string) =>
+		new Date(iso).toLocaleTimeString(localeTag(), { hour: 'numeric', minute: '2-digit' });
+
+	$effect(() => {
+		if (activeTab === 'troubleshoot') loadTroubleshoot();
+	});
+
 	let etLoading = $state(true);
 	let etError = $state('');
 	let etSaving = $state(false);
@@ -1419,6 +1466,68 @@
 
 {#if activeTab === 'embed'}
 	<EmbedPanel slug={et?.slug ?? ''} />
+{/if}
+
+{#if activeTab === 'troubleshoot'}
+	<div class="rounded-lg border bg-card p-6">
+		<p class="mb-1 text-sm font-medium">{$t('eventTypeEditor.troubleshoot.title')}</p>
+		<p class="mb-4 text-xs text-muted-foreground">{$t('eventTypeEditor.troubleshoot.hint')}</p>
+		<div class="mb-5 flex items-end gap-3">
+			<div class="space-y-1.5">
+				<Label for="ts-date">{$t('eventTypeEditor.troubleshoot.date')}</Label>
+				<Input id="ts-date" type="date" bind:value={tsDate} onchange={loadTroubleshoot} />
+			</div>
+			{#if tsLoading}<span class="text-xs text-muted-foreground">{$t('eventTypeEditor.troubleshoot.loading')}</span>{/if}
+		</div>
+
+		{#if tsError}
+			<p class="text-sm text-destructive">{tsError}</p>
+		{:else if tsData}
+			{#if tsData.min_notice.blocks_date}
+				<p class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+					{$t('eventTypeEditor.troubleshoot.noticeBlocks', { minutes: String(tsData.min_notice.minutes) })}
+				</p>
+			{/if}
+
+			{#each tsData.hosts as host}
+				<div class="mb-4 rounded-md border p-4">
+					<p class="mb-2 text-sm font-semibold">{host.name} <span class="font-normal text-muted-foreground">· {host.role} · {host.timezone}{#if host.degraded} · ⚠ {$t('eventTypeEditor.troubleshoot.degraded')}{/if}</span></p>
+					<dl class="grid grid-cols-[130px_1fr] gap-x-4 gap-y-1.5 text-sm">
+						<dt class="text-muted-foreground">{$t('eventTypeEditor.troubleshoot.weeklyRules')}</dt>
+						<dd>{host.weekly_rules.length ? host.weekly_rules.join(', ') : $t('eventTypeEditor.troubleshoot.none')}</dd>
+						{#if host.override}
+							<dt class="text-muted-foreground">{$t('eventTypeEditor.troubleshoot.override')}</dt>
+							<dd>{host.override.is_available ? `${host.override.start}–${host.override.end}` : $t('eventTypeEditor.troubleshoot.dayOff')}</dd>
+						{/if}
+						<dt class="text-muted-foreground">{$t('eventTypeEditor.troubleshoot.workWindows')}</dt>
+						<dd>{host.work_windows.length ? host.work_windows.map((w) => `${tsFmt(w.start)}–${tsFmt(w.end)}`).join(', ') : $t('eventTypeEditor.troubleshoot.none')}</dd>
+						<dt class="text-muted-foreground">{$t('eventTypeEditor.troubleshoot.busy')}</dt>
+						<dd>
+							{#if host.busy.length}
+								{host.busy.map((b) => `${tsFmt(b.start)}–${tsFmt(b.end)} (${$t('eventTypeEditor.troubleshoot.source.' + (b.source ?? 'booking'))})`).join(', ')}
+							{:else}
+								{$t('eventTypeEditor.troubleshoot.none')}
+							{/if}
+						</dd>
+					</dl>
+				</div>
+			{/each}
+
+			{#if tsData.limits}
+				<p class="mb-2 text-sm font-medium">{$t('eventTypeEditor.troubleshoot.limits')}</p>
+				<ul class="mb-4 text-sm text-muted-foreground">
+					{#each tsData.limits as l}
+						<li>{l.window}: {l.used ?? Object.values(l.used_per_host ?? {}).join('/')} / {l.cap}</li>
+					{/each}
+				</ul>
+			{/if}
+
+			<p class="mb-2 text-sm font-medium">{$t('eventTypeEditor.troubleshoot.bookableSlots', { count: String(tsData.slots.length) })}</p>
+			{#if tsData.slots.length}
+				<p class="text-sm text-muted-foreground">{tsData.slots.map((s) => tsFmt(s.start)).join(', ')}</p>
+			{/if}
+		{/if}
+	</div>
 {/if}
 
 {#if activeTab === 'general' || activeTab === 'hosts' || activeTab === 'notifications'}

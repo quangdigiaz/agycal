@@ -1602,7 +1602,29 @@
 			"hosts": "Hôtes",
 			"notifications": "Notifications",
 			"questions": "Questions",
-			"embed": "Intégration"
+			"embed": "Intégration",
+			"troubleshoot": "Diagnostic"
+		},
+		"troubleshoot": {
+			"title": "Diagnostic de disponibilité",
+			"hint": "Choisissez une date pour voir pourquoi des créneaux sont ou ne sont pas proposés : règles hebdomadaires de l'hôte, exceptions de date, événements occupés, limites de réservation et délai minimum.",
+			"date": "Date",
+			"loading": "Chargement…",
+			"noticeBlocks": "Toute cette journée se trouve dans la fenêtre de préavis minimum de {minutes} minutes — chaque horaire est retenu.",
+			"weeklyRules": "Règles hebdomadaires",
+			"override": "Exception de date",
+			"dayOff": "Jour de repos / bloqué",
+			"workWindows": "Plages de travail",
+			"busy": "Occupé",
+			"none": "aucun",
+			"degraded": "échec de la vérification du calendrier externe",
+			"limits": "Limites de fréquence",
+			"bookableSlots": "Créneaux réservables ({count})",
+			"source": {
+				"booking": "réservation",
+				"calendar": "calendrier externe",
+				"resource": "ressource partagée"
+			}
 		},
 		"readOnly": {
 			"banner": "a créé ce type de rendez-vous.",
