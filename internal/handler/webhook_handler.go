@@ -61,6 +61,10 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wh, secret, err := h.webhookSvc.Create(r.Context(), user.ID, req.URL, req.Events)
+	if errors.Is(err, webhook.ErrWebhookLimit) {
+		h.writeError(w, http.StatusBadRequest, "err_webhook_limit")
+		return
+	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "create webhook", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

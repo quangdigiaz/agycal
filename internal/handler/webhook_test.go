@@ -14,6 +14,36 @@ import (
 // CreateWebhook
 // ---------------------------------------------------------------------------
 
+func TestWebhook_PerUserCap(t *testing.T) {
+	h, database, apiKey, userID := setupWorkspaceWithDB(t)
+	seedRoleUser(t, database, "webhook-other", "webhook-other@example.com", 0, 0, "webhook-other-key")
+	for i := 1; i <= 51; i++ {
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.CreateWebhook)(rec, authReq(http.MethodPost, "/v1/webhooks",
+			`{"url":"https://example.com/hook","events":["booking.created"]}`, apiKey))
+		want := http.StatusCreated
+		if i == 51 {
+			want = http.StatusBadRequest
+			if !strings.Contains(rec.Body.String(), "err_webhook_limit") {
+				t.Errorf("missing limit error: %s", rec.Body.String())
+			}
+		}
+		if rec.Code != want {
+			t.Fatalf("create %d: status %d; want %d: %s", i, rec.Code, want, rec.Body.String())
+		}
+	}
+	var count int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM webhooks WHERE user_id = ?`, userID).Scan(&count); err != nil || count != 50 {
+		t.Fatalf("stored count = %d, err = %v; want 50", count, err)
+	}
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.CreateWebhook)(rec, authReq(http.MethodPost, "/v1/webhooks",
+		`{"url":"https://example.com/hook","events":["booking.created"]}`, "webhook-other-key"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("other user: status %d; want 201: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCreateWebhook_success(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 

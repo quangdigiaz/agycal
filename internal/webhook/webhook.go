@@ -20,7 +20,10 @@ import (
 	"github.com/calnode/calnode/internal/uid"
 )
 
+const maxWebhooksPerUser = 50
+
 var ErrNotFound = errors.New("webhook: not found")
+var ErrWebhookLimit = errors.New("webhook: per-user limit reached")
 
 type Webhook struct {
 	ID        string
@@ -171,6 +174,13 @@ func New(db *sql.DB, encKeyHex string) (*Service, error) {
 // Create registers a webhook (fields default to the unset/original-payload set;
 // callers set field selection via Update).
 func (s *Service) Create(ctx context.Context, userID, url string, events []string) (*Webhook, string, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM webhooks WHERE user_id = ?`, userID).Scan(&count); err != nil {
+		return nil, "", fmt.Errorf("webhook: count: %w", err)
+	}
+	if count >= maxWebhooksPerUser {
+		return nil, "", ErrWebhookLimit
+	}
 	rawSecret := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, rawSecret); err != nil {
 		return nil, "", fmt.Errorf("webhook: generate secret: %w", err)
@@ -188,12 +198,21 @@ func (s *Service) Create(ctx context.Context, userID, url string, events []strin
 	}
 
 	id := uid.New()
-	_, err = s.db.ExecContext(ctx, `
+	// Recheck within the insert so concurrent creates cannot race past the cap.
+	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO webhooks (id, user_id, url, events, secret_enc)
-		VALUES (?, ?, ?, ?, ?)`,
-		id, userID, url, string(eventsJSON), encSecret)
+		SELECT ?, ?, ?, ?, ?
+		WHERE (SELECT COUNT(*) FROM webhooks WHERE user_id = ?) < ?`,
+		id, userID, url, string(eventsJSON), encSecret, userID, maxWebhooksPerUser)
 	if err != nil {
 		return nil, "", fmt.Errorf("webhook: insert: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return nil, "", fmt.Errorf("webhook: rows affected: %w", err)
+	}
+	if inserted == 0 {
+		return nil, "", ErrWebhookLimit
 	}
 
 	wh := &Webhook{

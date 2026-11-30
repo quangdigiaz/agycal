@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/calnode/calnode/internal/db"
@@ -80,6 +82,42 @@ func TestNew_emptyKeyUsesEphemeral(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Create / List / Delete
 // ---------------------------------------------------------------------------
+
+func TestCreate_PerUserCapConcurrent(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	for i := 0; i < 49; i++ {
+		if _, _, err := e.svc.Create(ctx, testUserID, "https://example.com/hook", []string{"booking.created"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 10)
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, err := e.svc.Create(ctx, testUserID, "https://example.com/hook", []string{"booking.created"})
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	succeeded := 0
+	for err := range results {
+		if err == nil {
+			succeeded++
+		} else if !errors.Is(err, webhook.ErrWebhookLimit) {
+			t.Errorf("unexpected create error: %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Errorf("concurrent successful creates = %d; want 1", succeeded)
+	}
+	if _, _, err := e.svc.Create(ctx, otherUser, "https://example.com/hook", []string{"booking.created"}); err != nil {
+		t.Fatalf("other user affected: %v", err)
+	}
+}
 
 func TestCreate_returnsWebhookAndSecret(t *testing.T) {
 	e := newEnv(t)
