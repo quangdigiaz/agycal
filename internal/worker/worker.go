@@ -188,6 +188,9 @@ func (w *Worker) Poll(ctx context.Context) {
 		 WHERE status = 'confirmed' AND payment_status = 'pending' AND created_at < ?`, holdCutoff); err != nil {
 		w.logger.Error("worker: release expired payment holds", "error", err)
 	}
+	// Approval-request expiry (migration 00074): pending requests older than the
+	// event type's request_expiry_minutes auto-decline, releasing any held slot.
+	w.expirePendingRequests(ctx, time.Now().UTC())
 
 	// Reaper: handle running jobs whose lock has expired (process crashed mid-job).
 	// Jobs with retries remaining are reset to pending with a 1-minute delay so
@@ -525,3 +528,111 @@ func (w *Worker) markDeliveryFailed(ctx context.Context, jobPayload string) {
 		w.logger.Error("worker: mark webhook delivery failed", "error", err, "delivery_id", p.WebhookDeliveryID)
 	}
 }
+
+// expirePendingRequests auto-declines pending approval requests whose event
+// type configured request_expiry_minutes and whose age exceeds it. created_at is
+// parsed in Go (it is stored RFC3339Nano, so a string cutoff can't compare).
+// The conditional UPDATE keeps a host's simultaneous manual decision winning:
+// whoever writes first owns the outcome.
+func (w *Worker) expirePendingRequests(ctx context.Context, nowT time.Time) {
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT b.id, b.start_at, b.end_at, b.location_value, b.host_id, b.created_at,
+		       et.name, et.slug, et.request_expiry_minutes
+		FROM bookings b JOIN event_types et ON et.id = b.event_type_id
+		WHERE b.status = 'confirmed' AND b.approval_state = 'pending'
+		  AND et.request_expiry_minutes > 0`)
+	if err != nil {
+		w.logger.Error("worker: expire pending requests: query", "error", err)
+		return
+	}
+	type req struct {
+		id, hostID, startAt, endAt, createdAt, etName, etSlug string
+		locVal                                                sql.NullString
+		expiryMinutes                                         int
+	}
+	var reqs []req
+	for rows.Next() {
+		var q req
+		if err := rows.Scan(&q.id, &q.startAt, &q.endAt, &q.locVal, &q.hostID, &q.createdAt,
+			&q.etName, &q.etSlug, &q.expiryMinutes); err != nil {
+			w.logger.Error("worker: expire pending requests: scan", "error", err)
+			continue
+		}
+		reqs = append(reqs, q)
+	}
+	rows.Close() // #nosec G104 -- fully consumed
+
+	for _, q := range reqs {
+		created, err := time.Parse(time.RFC3339Nano, q.createdAt)
+		if err != nil {
+			w.logger.Error("worker: expire pending requests: parse created_at", "error", err, "booking_id", q.id)
+			continue
+		}
+		if nowT.Before(created.Add(time.Duration(q.expiryMinutes) * time.Minute)) {
+			continue
+		}
+		res, err := w.db.ExecContext(ctx, `
+			UPDATE bookings SET approval_state = 'expired', updated_at = ?
+			WHERE id = ? AND approval_state = 'pending'`,
+			nowT.Format(time.RFC3339Nano), q.id)
+		if err != nil {
+			w.logger.Error("worker: expire pending requests: update", "error", err, "booking_id", q.id)
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // host decided first
+		}
+		w.expireRequestSideEffects(ctx, q.id, q.hostID, q.startAt, q.endAt, q.createdAt,
+			q.locVal.String, q.etName, q.etSlug)
+	}
+}
+
+// expireRequestSideEffects sends the "request expired" attendee email and the
+// booking.expired webhook for one request. Failures are logged, never fatal —
+// the state transition already happened.
+func (w *Worker) expireRequestSideEffects(ctx context.Context, bookingID, hostID,
+	startAt, endAt, createdAt, locVal, etName, etSlug string) {
+	start, _ := time.Parse(time.RFC3339Nano, startAt)
+	end, _ := time.Parse(time.RFC3339Nano, endAt)
+	created := createdAt
+	if t, err := time.Parse(time.RFC3339Nano, createdAt); err == nil {
+		created = t.UTC().Format(time.RFC3339)
+	}
+	if w.svc != nil {
+		if err := w.svc.EnqueueOnce(ctx, "booking.expired", webhook.BookingPayload{
+			ID:            bookingID,
+			EventTypeSlug: etSlug,
+			HostID:        hostID,
+			StartAt:       start.UTC().Format(time.RFC3339),
+			EndAt:         end.UTC().Format(time.RFC3339),
+			Status:        "confirmed",
+			LocationValue: locVal,
+			CreatedAt:     created,
+		}, "booking.expired|"+bookingID); err != nil {
+			w.logger.Error("worker: expire pending requests: webhook", "error", err, "booking_id", bookingID)
+		}
+	}
+
+	var d mailer.BookingData
+	var locale string
+	orgErr := w.db.QueryRowContext(ctx, `
+		SELECT name, email, iana_timezone, locale
+		FROM booking_attendees WHERE booking_id = ? AND is_organizer = 1`, bookingID).
+		Scan(&d.OrganizerName, &d.OrganizerEmail, &d.OrganizerTimezone, &locale)
+	if orgErr != nil {
+		return // no attendee to notify
+	}
+	d.BookingID = bookingID
+	d.EventTypeName = etName
+	d.EventTypeSlug = etSlug
+	d.StartAt = start
+	d.EndAt = end
+	d.LocationValue = locVal
+	d.BaseURL = w.publicURL
+	d.Locale = i18n.Get(locale)
+	branding.Load(ctx, w.db).ApplyTo(&d, w.publicURL)
+	if err := mailer.SendExpiredToAttendee(ctx, w.mailer, d); err != nil {
+		w.logger.Error("worker: expire pending requests: mail", "error", err, "booking_id", bookingID)
+	}
+}
+

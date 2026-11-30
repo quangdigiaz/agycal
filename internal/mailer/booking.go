@@ -417,6 +417,10 @@ func RenderBody(emailType string, d BookingData) (subject, body, html string, ok
 		def, textTmpl = d.Tf("email_subject_rescheduled", d.EventTypeName), rescheduleOrgTmpl
 	case "reminder":
 		def, textTmpl = d.Tf("email_subject_reminder", d.EventTypeName), reminderOrgTmpl
+	case "pending":
+		def, textTmpl = d.Tf("email_subject_pending", d.EventTypeName), pendingOrgTmpl
+	case "declined", "expired":
+		def, textTmpl = d.Tf("email_subject_declined", d.EventTypeName), declinedOrgTmpl
 	default:
 		return "", "", "", false
 	}
@@ -581,3 +585,150 @@ var reminderOrgTmpl = template.Must(template.New("reminder-org").Parse(
 {{end}}
 — {{.Brand}}
 `))
+
+var pendingOrgTmpl = template.Must(template.New("pending-org").Parse(
+	`{{.Tf "email_greeting" .OrganizerName}}
+
+{{.T "email_pending_lead"}}
+
+{{.T "email_label_event"}}:    {{.EventTypeName}}
+{{.T "email_label_with"}}:     {{.HostName}}
+{{.T "email_label_start"}}:    {{.StartFmt}}
+{{.T "email_label_end"}}:      {{.EndFmt}}{{if .LocationValue}}
+{{.T "email_label_location"}}: {{.LocationValue}}{{end}}
+
+{{.T "email_pending_notice"}}
+
+{{.Tf "email_booking_reference" .BookingID}}
+{{if .ManageURL}}
+{{.T "email_manage_link_intro"}}
+{{.ManageURL}}
+{{end}}{{if .CustomNote}}
+---
+{{.CustomNote}}
+{{end}}
+— {{.Brand}}
+`))
+
+var pendingHostTmpl = template.Must(template.New("pending-host").Parse(
+	`Hi {{.HostName}},
+
+A booking request is waiting for your approval.
+
+Event:    {{.EventTypeName}}
+With:     {{.OrganizerName}} <{{.OrganizerEmail}}>
+Start:    {{.StartFmt}}
+End:      {{.EndFmt}}{{if .LocationValue}}
+Location: {{.LocationValue}}{{end}}
+
+Open your bookings dashboard to approve or decline this request.
+
+Booking reference: {{.BookingID}}
+
+— Calnode
+`))
+
+var declinedOrgTmpl = template.Must(template.New("declined-org").Parse(
+	`{{.Tf "email_greeting" .OrganizerName}}
+
+{{.T "email_declined_lead"}}
+
+{{.T "email_label_event"}}:  {{.EventTypeName}}
+{{.T "email_label_with"}}:   {{.HostName}}
+{{.T "email_label_start"}}:  {{.StartFmt}}
+{{.T "email_label_end"}}:    {{.EndFmt}}{{if .CustomNote}}
+{{.T "email_label_reason"}}: {{.CustomNote}}{{end}}
+
+{{.T "email_rebook_intro"}}
+{{.BaseURL}}/book/{{.EventTypeSlug}}
+
+{{.Tf "email_booking_reference" .BookingID}}
+— {{.Brand}}
+`))
+
+var expiredOrgTmpl = template.Must(template.New("expired-org").Parse(
+	`{{.Tf "email_greeting" .OrganizerName}}
+
+{{.T "email_expired_lead"}}
+
+{{.T "email_label_event"}}:  {{.EventTypeName}}
+{{.T "email_label_with"}}:   {{.HostName}}
+{{.T "email_label_start"}}:  {{.StartFmt}}
+{{.T "email_label_end"}}:    {{.EndFmt}}
+
+{{.T "email_rebook_intro"}}
+{{.BaseURL}}/book/{{.EventTypeSlug}}
+
+{{.Tf "email_booking_reference" .BookingID}}
+— {{.Brand}}
+`))
+
+// SendPendingToAttendee tells the booker their request was received and is
+// awaiting the host's decision (approval flow, migration 00074).
+func SendPendingToAttendee(ctx context.Context, m Mailer, d BookingData) error {
+	if d.OrganizerEmail == "" {
+		return nil
+	}
+	if err := m.Send(ctx, Message{
+		To:      []string{d.OrganizerEmail},
+		Subject: d.subjectOr(d.Tf("email_subject_pending", d.EventTypeName)),
+		Text:    render(pendingOrgTmpl, d),
+		HTML:    renderHTML(htmlPendingOrg, d),
+	}); err != nil {
+		return fmt.Errorf("mailer: pending request (attendee): %w", err)
+	}
+	return nil
+}
+
+// SendPendingToHost tells a host a request needs their decision. Host emails
+// stay English like the other host notifications (see BookingData.Locale).
+func SendPendingToHost(ctx context.Context, m Mailer, d BookingData) error {
+	if d.HostEmail == "" {
+		return nil
+	}
+	d.HideManageLink = true
+	d.Locale = nil
+	if err := m.Send(ctx, Message{
+		To:      []string{d.HostEmail},
+		Subject: "Booking request awaiting approval: " + d.EventTypeName + " with " + d.OrganizerName,
+		Text:    render(pendingHostTmpl, d),
+		HTML:    renderHTML(htmlPendingHost, d),
+	}); err != nil {
+		return fmt.Errorf("mailer: pending request (host): %w", err)
+	}
+	return nil
+}
+
+// SendDeclinedToAttendee tells the booker their request was declined and points
+// them back at the booking page. d.CustomNote carries an optional host reason.
+func SendDeclinedToAttendee(ctx context.Context, m Mailer, d BookingData) error {
+	if d.OrganizerEmail == "" {
+		return nil
+	}
+	if err := m.Send(ctx, Message{
+		To:      []string{d.OrganizerEmail},
+		Subject: d.Tf("email_subject_declined", d.EventTypeName),
+		Text:    render(declinedOrgTmpl, d),
+		HTML:    renderHTML(htmlDeclinedOrg, d),
+	}); err != nil {
+		return fmt.Errorf("mailer: declined request (attendee): %w", err)
+	}
+	return nil
+}
+
+// SendExpiredToAttendee tells the booker their request expired without a host
+// response and points them back at the booking page.
+func SendExpiredToAttendee(ctx context.Context, m Mailer, d BookingData) error {
+	if d.OrganizerEmail == "" {
+		return nil
+	}
+	if err := m.Send(ctx, Message{
+		To:      []string{d.OrganizerEmail},
+		Subject: d.Tf("email_subject_declined", d.EventTypeName),
+		Text:    render(expiredOrgTmpl, d),
+		HTML:    renderHTML(htmlExpiredOrg, d),
+	}); err != nil {
+		return fmt.Errorf("mailer: expired request (attendee): %w", err)
+	}
+	return nil
+}

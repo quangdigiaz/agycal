@@ -526,6 +526,9 @@ type bookableEventType struct {
 	// InviteDelivery is who sends the booker's invite (booking.InviteByCalendar/ByCalnode/ByNone),
 	// copied onto each booking at creation.
 	InviteDelivery string
+	// RequiresConfirmation (migration 00074): bookings start approval_state='pending';
+	// confirmation side-effects are deferred until a host approves the request.
+	RequiresConfirmation bool
 }
 
 // loadBookableEventType loads an event type by slug for the booking-creation/slot paths.
@@ -535,23 +538,24 @@ type bookableEventType struct {
 // everywhere, not just hidden from its own page.
 func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*bookableEventType, error) {
 	var et bookableEventType
-	var isActive, isPublic, showTaken int
+	var isActive, isPublic, showTaken, reqConf int
 	err := h.db.QueryRowContext(ctx, `
 		SELECT id, user_id, name, duration_minutes, slot_interval_minutes,
 		       location_type, location_value, allow_phone_call, routing_mode, rr_strategy,
 		       buffer_before_minutes, buffer_after_minutes, min_notice_minutes, max_future_days,
 		       is_active, is_public, show_taken_slots, max_active_bookings, price_cents, currency,
-		       invite_delivery
+		       invite_delivery, requires_confirmation
 		FROM event_types WHERE slug = ?`, slug).
 		Scan(&et.ID, &et.UserID, &et.Name, &et.DurationMinutes, &et.SlotIntervalMinutes,
 			&et.LocationType, &et.LocationValue, &et.AllowPhoneCall, &et.RoutingMode, &et.RRStrategy,
 			&et.BufferBeforeMinutes, &et.BufferAfterMinutes, &et.MinNoticeMinutes, &et.MaxFutureDays,
 			&isActive, &isPublic, &showTaken, &et.MaxActiveBookings, &et.PriceCents, &et.Currency,
-			&et.InviteDelivery)
+			&et.InviteDelivery, &reqConf)
 	if err != nil || isActive == 0 || isPublic == 0 {
 		return nil, errEventTypeNotFound
 	}
 	et.ShowTakenSlots = showTaken != 0
+	et.RequiresConfirmation = reqConf != 0
 	return &et, nil
 }
 
@@ -633,11 +637,15 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
+		// Approval on a priced event type is out of scope for v1: the checkout
+		// path already defers side-effects, and mixing the two holds would let a
+		// confirmed booking exist before payment clears.
+		ApprovalPending: et.RequiresConfirmation && et.PriceCents == 0,
 	})
 	if err != nil {
 		return nil, err
 	}
-	go h.dispatchBookingConfirmation(b, bookingConfirmationInput{ // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns, which would abort these side effects immediately
+	in := bookingConfirmationInput{
 		EventTypeName:     et.Name,
 		EventTypeSlug:     slug,
 		LocationType:      et.LocationType,
@@ -645,7 +653,14 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 		OrganizerEmail:    organizer.Email,
 		OrganizerTimezone: organizer.IANATimezone,
 		OrganizerLocale:   organizer.Locale,
-	})
+	}
+	if b.ApprovalState == booking.ApprovalPending {
+		// A pending request sends its "request received" mails and webhook now;
+		// the confirmation side-effects run only on approval.
+		go h.dispatchBookingRequest(b, in) // #nosec G118 -- see dispatchBookingConfirmation's doc comment
+	} else {
+		go h.dispatchBookingConfirmation(b, in) // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns, which would abort these side effects immediately
+	}
 	return b, nil
 }
 
@@ -663,6 +678,9 @@ type bookingJSON struct {
 	StartAt            string `json:"start_at"`
 	EndAt              string `json:"end_at"`
 	Status             string `json:"status"`
+	// ApprovalState is "pending" while the request waits for a host decision
+	// (migration 00074); absent for event types that don't ask for confirmation.
+	ApprovalState      string `json:"approval_state,omitempty"`
 	CancellationReason string `json:"cancellation_reason,omitempty"`
 	LocationValue      string `json:"location_value,omitempty"`
 	LocationType       string `json:"location_type,omitempty"`
@@ -707,6 +725,9 @@ func toBookingJSON(b *booking.Booking) bookingJSON {
 		CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:          b.UpdatedAt.UTC().Format(time.RFC3339),
 		InviteDelivery:     b.InviteDelivery,
+	}
+	if b.ApprovalState != "" && b.ApprovalState != booking.ApprovalNone {
+		j.ApprovalState = b.ApprovalState
 	}
 	if j.InviteDelivery == "" {
 		j.InviteDelivery = booking.InviteByCalendar
@@ -994,6 +1015,10 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
+		// Approval on a priced event type is out of scope for v1: the checkout
+		// path already defers side-effects, and mixing the two holds would let a
+		// confirmed booking exist before payment clears.
+		ApprovalPending: et.RequiresConfirmation && et.PriceCents == 0,
 	})
 	if err != nil {
 		if errors.Is(err, booking.ErrDoubleBooked) {
@@ -1018,6 +1043,35 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logger.ErrorContext(r.Context(), "create booking", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// HOST APPROVAL (migration 00074): the pending request already holds the slot;
+	// only its "request received" mails + booking.pending webhook go out now. The
+	// full confirmation side-effects run when a host approves it.
+	if b.ApprovalState == booking.ApprovalPending {
+		respBody, _ := json.Marshal(map[string]any{
+			"approval_required": true,
+			"booking_id":        b.ID,
+		})
+		if idemKey != "" {
+			if err := h.finishIdempotencyKey(r.Context(), idemKey, http.StatusCreated, respBody, b.ID); err != nil {
+				h.logger.ErrorContext(r.Context(), "create booking: store idempotency response", "error", err)
+			}
+			idemDone = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(respBody)
+		go h.dispatchBookingRequest(b, bookingConfirmationInput{ // #nosec G118 -- see dispatchBookingConfirmation's doc comment
+			EventTypeName:     et.Name,
+			EventTypeSlug:     req.EventTypeSlug,
+			LocationType:      et.LocationType,
+			OrganizerName:     req.Name,
+			OrganizerEmail:    req.Email,
+			OrganizerTimezone: req.Timezone,
+			OrganizerLocale:   i18n.Resolve("", req.Language).Code,
+		})
 		return
 	}
 
@@ -1509,6 +1563,210 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 }
 
 // GetBooking handles GET /v1/bookings/{id} (public — accessible with just the booking ID).
+// enqueueBookingEvent queues a booking lifecycle webhook (booking.pending /
+// booking.approved / booking.declined / booking.expired). Failures are logged,
+// never fatal — the durable job store keeps the delivery retryable.
+func (h *Handler) enqueueBookingEvent(ctx context.Context, event string, b *booking.Booking, in bookingConfirmationInput) {
+	if h.webhookSvc == nil {
+		return
+	}
+	if err := h.webhookSvc.Enqueue(ctx, event, webhook.BookingPayload{
+		ID:            b.ID,
+		EventTypeSlug: in.EventTypeSlug,
+		HostID:        b.HostID,
+		StartAt:       b.StartAt.UTC().Format(time.RFC3339),
+		EndAt:         b.EndAt.UTC().Format(time.RFC3339),
+		Status:        b.Status,
+		LocationValue: b.LocationValue,
+		CreatedAt:     b.CreatedAt.UTC().Format(time.RFC3339),
+	}); err != nil {
+		h.logger.Error("enqueue "+event+" webhook", "error", err, "booking_id", b.ID)
+	}
+}
+
+// dispatchBookingRequest runs the side effects of a NEW pending request
+// (approval flow, migration 00074): the "request received" emails to attendee
+// and hosts plus the booking.pending webhook. No calendar events and no
+// reminders — those only exist once the request is approved.
+func (h *Handler) dispatchBookingRequest(b *booking.Booking, in bookingConfirmationInput) {
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchMailBudget)
+	defer cancel()
+	bData := mailer.BookingData{
+		BookingID:         b.ID,
+		EventTypeName:     in.EventTypeName,
+		EventTypeSlug:     in.EventTypeSlug,
+		OrganizerName:     in.OrganizerName,
+		OrganizerEmail:    in.OrganizerEmail,
+		OrganizerTimezone: in.OrganizerTimezone,
+		StartAt:           b.StartAt,
+		EndAt:             b.EndAt,
+		LocationValue:     b.LocationValue,
+		BaseURL:           h.publicURL(),
+		Locale:            i18n.Get(in.OrganizerLocale),
+	}
+	h.applyBranding(ctx, &bData)
+	hosts, err := h.assignedHosts(ctx, b.ID)
+	if err != nil || len(hosts) == 0 {
+		h.logger.Error("booking request: load assigned hosts", "error", err, "booking_id", b.ID)
+		fb := assignedHost{UserID: b.HostID, IsPrimary: true}
+		_ = h.db.QueryRowContext(ctx, `SELECT name, email FROM users WHERE id = ?`, b.HostID).
+			Scan(&fb.Name, &fb.Email)
+		hosts = []assignedHost{fb}
+	}
+	if tok, err := h.bookingSvc.IssueManageToken(ctx, b.ID); err != nil {
+		h.logger.Error("issue manage token", "error", err, "booking_id", b.ID)
+	} else {
+		bData.ManageURL = h.publicURL() + "/manage/" + tok
+	}
+	h.enqueueBookingEvent(context.WithoutCancel(ctx), "booking.pending", b, in)
+
+	// Every host that could approve hears about the request; the attendee hears
+	// it was received. All mail failures are logged, never fatal.
+	for _, host := range hosts {
+		if host.Email == "" {
+			continue
+		}
+		d := h.hostBookingData(ctx, bData, host, booking.InviteByCalnode, b.UpdatedAt)
+		if err := sendWithRetry(ctx, h.logger, b.ID, "host-request", func() error {
+			return mailer.SendPendingToHost(ctx, h.mailer, d)
+		}); err != nil {
+			h.logger.Error("pending request host mail", "error", err, "booking_id", b.ID, "host", host.UserID)
+		}
+	}
+	bData.HostName, bData.HostEmail = primaryHost(hosts).Name, primaryHost(hosts).Email
+	if err := sendWithRetry(ctx, h.logger, b.ID, "attendee-request", func() error {
+		return mailer.SendPendingToAttendee(ctx, h.mailer, bData)
+	}); err != nil {
+		h.logger.Error("pending request attendee mail", "error", err, "booking_id", b.ID)
+	}
+}
+
+// bookingConfirmationInputFor rebuilds the side-effect input for an existing
+// booking (approve/expire paths), where the original request fields are gone.
+func (h *Handler) bookingConfirmationInputFor(ctx context.Context, b *booking.Booking) (bookingConfirmationInput, error) {
+	var in bookingConfirmationInput
+	err := h.db.QueryRowContext(ctx, `
+		SELECT et.name, et.slug, et.location_type,
+		       COALESCE((SELECT name FROM booking_attendees
+		                 WHERE booking_id = b.id AND is_organizer = 1), ''),
+		       COALESCE((SELECT email FROM booking_attendees
+		                 WHERE booking_id = b.id AND is_organizer = 1), ''),
+		       COALESCE((SELECT iana_timezone FROM booking_attendees
+		                 WHERE booking_id = b.id AND is_organizer = 1), 'UTC'),
+		       COALESCE((SELECT locale FROM booking_attendees
+		                 WHERE booking_id = b.id AND is_organizer = 1), 'en')
+		FROM bookings b JOIN event_types et ON et.id = b.event_type_id
+		WHERE b.id = ?`, b.ID).
+		Scan(&in.EventTypeName, &in.EventTypeSlug, &in.LocationType,
+			&in.OrganizerName, &in.OrganizerEmail, &in.OrganizerTimezone, &in.OrganizerLocale)
+	return in, err
+}
+
+// ApproveBooking handles POST /v1/bookings/{id}/approve: a host (or admin)
+// confirms a pending request. The same confirmation side-effects that a
+// non-approval booking gets at create run here, at decision time.
+func (h *Handler) ApproveBooking(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	id := r.PathValue("id")
+	hostID := user.ID
+	if user.IsAdmin {
+		hostID = ""
+	}
+	if err := h.bookingSvc.SetApproval(r.Context(), hostID, id, booking.ApprovalApproved); err != nil {
+		h.writeApprovalError(w, r, err)
+		return
+	}
+	b, err := h.bookingSvc.Get(r.Context(), id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch approved booking", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
+
+	in, err := h.bookingConfirmationInputFor(r.Context(), b)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "approve: load side-effect input", "error", err, "booking_id", b.ID)
+		return
+	}
+	go h.enqueueBookingEvent(context.Background(), "booking.approved", b, in) // #nosec G118 -- outlives the request on purpose
+	go h.dispatchBookingConfirmation(b, in)                                   // #nosec G118 -- see dispatchBookingConfirmation's doc comment
+}
+
+// DeclineBooking handles POST /v1/bookings/{id}/decline: the host rejects the
+// request, the held slot is released, and the attendee is told to rebook.
+func (h *Handler) DeclineBooking(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	id := r.PathValue("id")
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	hostID := user.ID
+	if user.IsAdmin {
+		hostID = ""
+	}
+	if err := h.bookingSvc.SetApproval(r.Context(), hostID, id, booking.ApprovalDeclined); err != nil {
+		h.writeApprovalError(w, r, err)
+		return
+	}
+	b, err := h.bookingSvc.Get(r.Context(), id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch declined booking", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
+	go h.dispatchBookingDeclined(b, req.Reason) // #nosec G118 -- deliberately its own context.Background()
+}
+
+// writeApprovalError maps SetApproval's errors onto the shared HTTP codes:
+// 404 unknown/other host's booking, 409 already decided.
+func (h *Handler) writeApprovalError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, booking.ErrNotFound):
+		h.writeError(w, http.StatusNotFound, "booking not found")
+	case errors.Is(err, booking.ErrNotPending):
+		h.writeError(w, http.StatusConflict, "booking is not awaiting approval")
+	default:
+		h.logger.ErrorContext(r.Context(), "set approval", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+// dispatchBookingDeclined emails the attendee that the request was declined and
+// queues booking.declined. Shares its input rebuild with the approve path.
+func (h *Handler) dispatchBookingDeclined(b *booking.Booking, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchMailBudget)
+	defer cancel()
+	in, err := h.bookingConfirmationInputFor(ctx, b)
+	if err != nil {
+		h.logger.Error("decline: load side-effect input", "error", err, "booking_id", b.ID)
+		return
+	}
+	h.enqueueBookingEvent(context.WithoutCancel(ctx), "booking.declined", b, in)
+	d := mailer.BookingData{
+		BookingID:         b.ID,
+		EventTypeName:     in.EventTypeName,
+		EventTypeSlug:     in.EventTypeSlug,
+		OrganizerName:     in.OrganizerName,
+		OrganizerEmail:    in.OrganizerEmail,
+		OrganizerTimezone: in.OrganizerTimezone,
+		StartAt:           b.StartAt,
+		EndAt:             b.EndAt,
+		LocationValue:     b.LocationValue,
+		BaseURL:           h.publicURL(),
+		Locale:            i18n.Get(in.OrganizerLocale),
+		CustomNote:        reason,
+	}
+	h.applyBranding(ctx, &d)
+	if err := mailer.SendDeclinedToAttendee(ctx, h.mailer, d); err != nil {
+		h.logger.Error("declined request attendee mail", "error", err, "booking_id", b.ID)
+	}
+}
+
 func (h *Handler) GetBooking(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	b, err := h.bookingSvc.Get(r.Context(), id)

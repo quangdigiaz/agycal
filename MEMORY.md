@@ -34,15 +34,20 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Đổi tên `agymail` → `agycal` | ✅ | sed toàn bộ file + thư mục, D5 |
 | Chốt nền: fork Calnode (Apache-2.0) | ✅ | D1–D3 |
 | Luật clean-room cho port calrs | ✅ | D4 — cấm copy/decompile code AGPL |
-| Code / fork Calnode | ⬜ | Chờ D6–D8 |
+| Code / fork Calnode | ✅ | Giữ full history + remote `upstream` (D7) |
+| Calnode chạy thật trên Instabox | ✅ | ghcr image, `/admin/` HTTP 200 (commit a06846f) |
+| Port P1: host approval | 🟡 | Code + unit test xong; chờ Docker verify |
 
 ## 3. Việc kế tiếp
 
-1. Anh Quang trả lời 3 mục mở trong `docs/DECISIONS.md`: remote GitHub (D6),
-   cách fork & quan hệ upstream (D7), thứ tự port + i18n (D8).
-2. Sau khi chốt D7: nhập code Calnode vào repo.
-3. Sau đó mỗi tính năng port: research spec hành vi từ docs + chạy thử calrs
-   (KHÔNG đọc/copy `src/` calrs để chép — D4) → plan → code → verify.
+1. **Đang làm — P1 host approval** (`_tasks/plans/2026-11-30_host-approval.md`):
+   migration 00074 + `bookings.approval_state` (none/pending/approved/declined/
+   expired) + event_types 3 cột; approve/decline API; pending giữ chỗ theo
+   `pending_blocks_slot`; worker expiry sweep; email + 4 webhook events.
+   Còn: build image trên Instabox + test luồng thật qua REST, UI admin chưa có
+   field cho 3 cột (API hoạt động), approval trên paid event type đang bị bỏ qua
+   (payment path thắng — đã ghi trong code).
+2. Sau P1: resources/rooms (P2) → limits/rules sâu hơn (P3) → `vi.json` cuối (D8).
 
 ## 4. Quyết định đã chốt
 
@@ -62,3 +67,22 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
   `LICENSE`). Chiều: chốt fork Calnode, rename `agymail`→`agycal` (sed toàn bộ
   file), cập nhật DECISIONS D0–D8. Verify: gate PASS 2 lần (trước/sau rename).
   Còn mở: chưa commit, chưa remote, chưa nhập code Calnode.
+- 2026-11-30 (tối): merge Calnode giữ history (D7), test Docker Instabox OK
+  (`/admin/` 200). Research `_tasks/research/2026-11-30_calrs-feature-gap.md` +
+  plan `_tasks/plans/2026-11-30_host-approval.md`. Implement P1 host approval:
+  - `internal/db/migrations/00074_host_approval.sql`: +`approval_state` trên
+    bookings, +3 cột event_types, recreate `idx_bookings_no_double` trừ
+    declined/expired (partial index — pending giữ exact-start dedup).
+  - `internal/booking`: `ApprovalPending` param, `SetApproval(hostID,id,state)`
+    host-scoped + chỉ từ pending, hostBusy/count phân biệt pending theo
+    `pending_blocks_slot`; test mới `approval_test.go` (9 test, PASS).
+  - `internal/handler`: create → pending response `approval_required`,
+    `POST /v1/bookings/{id}/approve|decline`, event_type CRUD đọc/ghi 3 cột,
+    slots + duplicate cập nhật.
+  - `internal/worker`: sweep expiry theo `request_expiry_minutes` → expired +
+    mail + webhook.
+  - `internal/mailer` + `html.go` + `en.json`: pending/declined/expired email.
+  - `webhook_handler.go`: +4 events `booking.pending|approved|declined|expired`.
+  Verify: `go build ./...` OK (frontend stub), `go vet` handler+server OK,
+  `go test` booking/mailer/worker/handler PASS (handler 49.7s). Còn mở: Docker
+  image trên Instabox + luồng thật; UI admin chưa có field (dùng API).

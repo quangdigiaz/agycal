@@ -6,6 +6,16 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (khuya — P1 host approval đã code + unit test PASS):** port tính
+năng đầu tiên theo plan `_tasks/plans/2026-11-30_host-approval.md` (research:
+`_tasks/research/2026-11-30_calrs-feature-gap.md`). Migration 00074 thêm
+`bookings.approval_state` + 3 cột `event_types`; API `POST
+/v1/bookings/{id}/approve|decline`; pending giữ chỗ theo `pending_blocks_slot`;
+worker sweep expiry; email + 4 webhook events mới. `go build`, `go vet`, `go
+test` (booking/mailer/worker/handler) đều xanh — 9 test approval mới.
+**Còn mở:** build image trên Instabox + test luồng thật qua REST; UI admin
+chưa có field cho 3 cột (dùng API); paid + approval để sau.
+
 **2026-11-30 (muộn — chốt môi trường test):** D9 = **Instabox** (dev box Linux
 qua SSH, `/data/home`); bước verify đầu Phase 2 là `docker run hello-world` trong
 box, fail thì fallback Docker Desktop local. Token SSH không qua chat/repo. Repo public

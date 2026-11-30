@@ -125,6 +125,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 			SELECT COUNT(*) FROM bookings b
 			JOIN booking_attendees a ON a.booking_id = b.id AND a.is_organizer = 1
 			WHERE b.event_type_id = ? AND b.status != 'cancelled'
+			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
 			  AND b.end_at > ? AND a.email = ? COLLATE NOCASE`,
 			p.EventTypeID, now, p.Organizer.Email).Scan(&active); err != nil {
 			return nil, fmt.Errorf("booking: active-limit check: %w", err)
@@ -157,13 +158,17 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		inviteDelivery = InviteByCalendar
 	}
 
+	approvalState := ApprovalNone
+	if p.ApprovalPending {
+		approvalState = ApprovalPending
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO bookings
 		  (id, event_type_id, host_id, start_at, end_at, status, location_value, location_type,
-		   invite_delivery, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
+		   invite_delivery, approval_state, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)`,
 		bookingID, p.EventTypeID, chosenHost, startStr, endStr, p.LocationValue, p.LocationType,
-		inviteDelivery, now, now)
+		inviteDelivery, approvalState, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
@@ -223,6 +228,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		StartAt:        p.StartAt.UTC(),
 		EndAt:          p.EndAt.UTC(),
 		Status:         "confirmed",
+		ApprovalState:  approvalState,
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
@@ -307,7 +313,7 @@ const bookingColumns = `id, event_type_id, host_id, start_at, end_at, status,
 	       COALESCE(cancellation_reason, ''), COALESCE(location_value, ''),
 	       created_at, updated_at,
 	       payment_status, amount_paid_cents, amount_paid_currency, location_type,
-	       confirm_failed, invite_delivery`
+	       confirm_failed, invite_delivery, approval_state`
 
 // hostBusy reports whether hostID has any non-cancelled booking overlapping
 // [start, end) — the double-booking invariant every write path (Create, Reschedule,
@@ -330,6 +336,12 @@ func hostBusy(ctx context.Context, tx *sql.Tx, hostID, start, end, excludeBookin
             WHERE checked.user_id = ? AND checked.check_conflicts = 1
               AND destination.user_id = bh.user_id AND destination.is_destination = 1
         )) AND b.status != 'cancelled' AND b.id != ?
+          -- Approval holds (migration 00074): declined/expired never block; pending
+          -- blocks only while the event type's pending_blocks_slot is on.
+          AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+          AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+              SELECT 1 FROM event_types etx
+              WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
 		  AND b.start_at < ? AND b.end_at > ?`,
 		hostID, hostID, excludeBookingID, end, start).Scan(&n)
 	return n > 0, err
@@ -706,7 +718,7 @@ func scanBooking(s scanner) (*Booking, error) {
 		&b.CancellationReason, &b.LocationValue,
 		&createdStr, &updatedStr,
 		&b.PaymentStatus, &b.AmountPaidCents, &b.AmountPaidCurrency, &b.LocationType,
-		&confirmFailed, &b.InviteDelivery,
+		&confirmFailed, &b.InviteDelivery, &b.ApprovalState,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -730,4 +742,47 @@ func scanBooking(s scanner) (*Booking, error) {
 	}
 	b.ConfirmFailed = confirmFailed != 0
 	return &b, nil
+}
+
+// ErrNotPending means an approve/decline found a booking that exists but is not
+// waiting for a decision (already decided, or its event type never asked).
+var ErrNotPending = errors.New("booking is not pending approval")
+
+// SetApproval decides a pending booking (pending → approved/declined/expired).
+// Like Cancel, hostID scopes the write so one host cannot decide another's
+// request; "" means unscoped (admin or the expiry worker). The
+// approval_state='pending' clause makes double-decide races harmless: the loser
+// gets ErrNotPending, never a double confirmation.
+func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	hostScope := ` AND EXISTS (
+		SELECT 1 FROM booking_hosts bh
+		WHERE bh.booking_id = bookings.id AND bh.user_id = ?)`
+	args := []any{state, now, id, hostID}
+	if hostID == "" {
+		hostScope = ""
+		args = args[:3]
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE bookings SET approval_state = ?, updated_at = ?
+		WHERE id = ? AND approval_state = 'pending'`+hostScope, args...)
+	if err != nil {
+		return fmt.Errorf("booking: set approval: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var state2, hostID2 string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT b.approval_state,
+			       EXISTS (SELECT 1 FROM booking_hosts bh
+			               WHERE bh.booking_id = b.id AND bh.user_id = ?)
+			FROM bookings b WHERE b.id = ?`, hostID, id).Scan(&state2, &hostID2)
+		if err == sql.ErrNoRows || (hostID != "" && hostID2 == "0") {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("booking: approval existence check: %w", err)
+		}
+		return ErrNotPending
+	}
+	return nil
 }

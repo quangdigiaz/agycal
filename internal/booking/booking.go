@@ -33,6 +33,16 @@ const (
 	InviteByNone = "none"
 )
 
+// Approval states (bookings.approval_state, migration 00074). 'none' means the
+// event type did not require confirmation — the normal pre-approval behaviour.
+const (
+	ApprovalNone     = "none"
+	ApprovalPending  = "pending"
+	ApprovalApproved = "approved"
+	ApprovalDeclined = "declined"
+	ApprovalExpired  = "expired"
+)
+
 // Booking is a confirmed or cancelled appointment.
 type Booking struct {
 	ID                 string
@@ -52,6 +62,10 @@ type Booking struct {
 	// ConfirmFailed reports whether the initial confirmation email failed (after
 	// retry). Operator-visible via the booking JSON; see migration 00064.
 	ConfirmFailed bool
+	// ApprovalState is 'none' for event types that don't ask for confirmation.
+	// 'pending' bookings hold the slot (when the event type's pending_blocks_slot
+	// is on) but their confirmation side-effects are deferred until approval.
+	ApprovalState string
 	// InviteDelivery is who sent this booking's invite (InviteByCalendar/InviteByCalnode/
 	// InviteByNone), fixed at creation; reschedule, cancel and reassign follow it.
 	InviteDelivery string
@@ -117,4 +131,7 @@ type CreateParams struct {
 	// Stored on the booking so its reschedule and cancel follow the mode it was created
 	// with, not whatever the event type is set to by then.
 	InviteDelivery string
+	// ApprovalPending inserts the booking with approval_state='pending': the slot is
+	// held but the caller must not run confirmation side-effects until it is approved.
+	ApprovalPending bool
 }

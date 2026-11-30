@@ -42,6 +42,13 @@ type eventTypeJSON struct {
 	// instead of omitting them. Off by default: the slots endpoint is public, so this
 	// makes the host's booked hours legible to anyone with the link (#19).
 	ShowTakenSlots bool `json:"show_taken_slots"`
+	// Host approval (migration 00074): when RequiresConfirmation is on, new bookings
+	// start approval_state='pending' until a host approves/declines. PendingBlocksSlot
+	// (default on) decides whether the pending request already holds the slot;
+	// RequestExpiryMinutes (0 = never) auto-declines unanswered requests.
+	RequiresConfirmation  bool `json:"requires_confirmation"`
+	PendingBlocksSlot     bool `json:"pending_blocks_slot"`
+	RequestExpiryMinutes  int  `json:"request_expiry_minutes"`
 	// InviteDelivery is who sends the booker's calendar invite: "calendar" (each host's
 	// connected calendar, from the host's own address), "calnode" (Calnode's own .ics,
 	// from the instance sender, so no host address reaches the booker) or "none" (no one:
@@ -106,7 +113,8 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
-	var isActive, isPublic, showTaken int
+	var isActive, isPublic, showTaken, reqConf, pendBlocks int
+	var expiryMinutes int
 
 	dests := []any{
 		&et.ID, &et.Slug, &et.Name, &desc,
@@ -119,6 +127,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&msgConf, &msgCancel, &msgResched, &msgRemind, &msgGreeting,
 		&subjConf, &subjCancel, &subjResched, &subjRemind,
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
+		&reqConf, &pendBlocks, &expiryMinutes,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -137,6 +146,9 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	et.IsActive = isActive != 0
 	et.IsPublic = isPublic != 0
 	et.ShowTakenSlots = showTaken != 0
+	et.RequiresConfirmation = reqConf != 0
+	et.PendingBlocksSlot = pendBlocks != 0
+	et.RequestExpiryMinutes = expiryMinutes
 	if msgConf.Valid {
 		et.MsgConfirmation = &msgConf.String
 	}
@@ -177,7 +189,8 @@ const etColumns = `id, slug, name, description,
 	is_active, is_public, show_taken_slots, created_at,
 	msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
-	price_cents, currency, invite_delivery, display_order`
+	price_cents, currency, invite_delivery, display_order,
+	requires_confirmation, pending_blocks_slot, request_expiry_minutes`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -283,6 +296,9 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		AllowPhoneCall      *bool   `json:"allow_phone_call"`
 		ShowTakenSlots      *bool   `json:"show_taken_slots"`
 		InviteDelivery      *string `json:"invite_delivery"`
+		RequiresConfirmation  *bool `json:"requires_confirmation"`
+		PendingBlocksSlot     *bool `json:"pending_blocks_slot"`
+		RequestExpiryMinutes  *int  `json:"request_expiry_minutes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -370,6 +386,24 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		inviteDelivery = mode
 	}
+	reqConf := 0
+	if req.RequiresConfirmation != nil && *req.RequiresConfirmation {
+		reqConf = 1
+	}
+	// pending_blocks_slot defaults ON per the spec (a request holds the slot unless
+	// the operator opts out) — so the zero-value means "unset → 1", not 0.
+	pendBlocks := 1
+	if req.PendingBlocksSlot != nil && !*req.PendingBlocksSlot {
+		pendBlocks = 0
+	}
+	expiryMinutes := 0
+	if req.RequestExpiryMinutes != nil {
+		if *req.RequestExpiryMinutes < 0 {
+			h.writeError(w, http.StatusBadRequest, "request_expiry_minutes cannot be negative (0 = never)")
+			return
+		}
+		expiryMinutes = *req.RequestExpiryMinutes
+	}
 
 	id := uid.New()
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -386,12 +420,14 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   slot_interval_minutes, location_type, location_value, allow_phone_call,
 		   routing_mode, buffer_before_minutes, buffer_after_minutes,
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, invite_delivery,
-		   msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
+		   requires_confirmation, pending_blocks_slot, request_expiry_minutes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, inviteDelivery,
-		defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder)
+		defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
+		reqConf, pendBlocks, expiryMinutes)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "slug already in use")
@@ -521,6 +557,9 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		AllowPhoneCall      *bool   `json:"allow_phone_call"`
 		ShowTakenSlots      *bool   `json:"show_taken_slots"`
 		InviteDelivery      *string `json:"invite_delivery"`
+		RequiresConfirmation  *bool `json:"requires_confirmation"`
+		PendingBlocksSlot     *bool `json:"pending_blocks_slot"`
+		RequestExpiryMinutes  *int  `json:"request_expiry_minutes"`
 		Archived            *bool   `json:"archived"`
 		MsgConfirmation     *string `json:"msg_confirmation"`
 		MsgCancellation     *string `json:"msg_cancellation"`
@@ -677,6 +716,27 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			v = 1
 		}
 		set("show_taken_slots", v)
+	}
+	if req.RequiresConfirmation != nil {
+		v := 0
+		if *req.RequiresConfirmation {
+			v = 1
+		}
+		set("requires_confirmation", v)
+	}
+	if req.PendingBlocksSlot != nil {
+		v := 0
+		if *req.PendingBlocksSlot {
+			v = 1
+		}
+		set("pending_blocks_slot", v)
+	}
+	if req.RequestExpiryMinutes != nil {
+		if *req.RequestExpiryMinutes < 0 {
+			h.writeError(w, http.StatusBadRequest, "request_expiry_minutes cannot be negative (0 = never)")
+			return
+		}
+		set("request_expiry_minutes", *req.RequestExpiryMinutes)
 	}
 	var newInviteDelivery string
 	if req.InviteDelivery != nil {

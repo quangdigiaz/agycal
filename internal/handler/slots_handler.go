@@ -453,6 +453,12 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE bh.user_id = ? AND b.status != 'cancelled'
+		  -- Approval holds (migration 00074): declined/expired never block a slot;
+		  -- pending blocks only while the event type's pending_blocks_slot is on.
+		  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+		  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+		      SELECT 1 FROM event_types etx
+		      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
 		  AND b.start_at >= ? AND b.start_at < ?`,
 		userID, busyFrom, busyTo)
 	if err != nil {

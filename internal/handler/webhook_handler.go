@@ -17,6 +17,9 @@ import (
 
 var validWebhookEvents = []string{
 	"booking.created", "booking.cancelled", "booking.rescheduled", "booking.rsvp", "booking.reminder",
+	// Approval lifecycle (migration 00074): a request was submitted, decided, or
+	// expired unanswered. booking.created still fires — at approval time.
+	"booking.pending", "booking.approved", "booking.declined", "booking.expired",
 	"recording.completed", "transcript.ready", "notes.ready",
 }
 

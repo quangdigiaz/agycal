@@ -162,6 +162,59 @@ var htmlReminderOrg = content(`{{define "content"}}
 {{template "note" .}}
 {{end}}`)
 
+var htmlPendingOrg = content(`{{define "content"}}
+<p style="margin:0 0 4px;">{{.Tf "email_greeting" .OrganizerName}}</p>
+<p style="margin:0 0 20px;color:#52525b;">{{.T "email_pending_lead"}}</p>
+{{template "cardOpen" .}}
+<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `{{.HostName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+{{if .LocationValue}}<tr>` + labelTD + `{{.T "email_label_location"}}</td><td style="padding:5px 0;vertical-align:top;word-break:break-word;">{{.LocationValue}}</td></tr>{{end}}
+{{template "cardClose" .}}
+<p style="margin:0 0 20px;color:#52525b;font-size:13px;">{{.T "email_pending_notice"}}</p>
+{{template "mngBtn" .}}
+{{template "ref" .}}
+{{template "note" .}}
+{{end}}`)
+
+var htmlPendingHost = content(`{{define "content"}}
+<p style="margin:0 0 4px;">Hi {{.HostName}},</p>
+<p style="margin:0 0 20px;color:#52525b;">A booking request is waiting for your approval.</p>
+{{template "cardOpen" .}}
+<tr>` + labelTD + `Event</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
+<tr>` + labelTD + `With</td>` + valueTD + `{{.OrganizerName}} &lt;{{.OrganizerEmail}}&gt;</td></tr>
+<tr>` + labelTD + `When</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+{{if .LocationValue}}<tr>` + labelTD + `Location</td><td style="padding:5px 0;vertical-align:top;word-break:break-word;">{{.LocationValue}}</td></tr>{{end}}
+{{template "cardClose" .}}
+<p style="margin:0 0 20px;color:#52525b;font-size:13px;">Open your bookings dashboard to approve or decline this request.</p>
+{{template "ref" .}}
+{{end}}`)
+
+var htmlDeclinedOrg = content(`{{define "content"}}
+<p style="margin:0 0 4px;">{{.Tf "email_greeting" .OrganizerName}}</p>
+<p style="margin:0 0 20px;color:#52525b;">{{.T "email_declined_lead"}}</p>
+{{template "cardOpen" .}}
+<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `{{.HostName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+{{if .CustomNote}}<tr>` + labelTD + `{{.T "email_label_reason"}}</td>` + valueTD + `{{.CustomNote}}</td></tr>{{end}}
+{{template "cardClose" .}}
+{{template "rebook" .}}
+{{template "ref" .}}
+{{end}}`)
+
+var htmlExpiredOrg = content(`{{define "content"}}
+<p style="margin:0 0 4px;">{{.Tf "email_greeting" .OrganizerName}}</p>
+<p style="margin:0 0 20px;color:#52525b;">{{.T "email_expired_lead"}}</p>
+{{template "cardOpen" .}}
+<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `{{.HostName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+{{template "cardClose" .}}
+{{template "rebook" .}}
+{{template "ref" .}}
+{{end}}`)
+
 // htmlByType maps RenderBody email types to their HTML template (attendee-facing).
 func htmlByType(emailType string) *template.Template {
 	switch emailType {
@@ -173,6 +226,12 @@ func htmlByType(emailType string) *template.Template {
 		return htmlRescheduleOrg
 	case "reminder":
 		return htmlReminderOrg
+	case "pending":
+		return htmlPendingOrg
+	case "declined":
+		return htmlDeclinedOrg
+	case "expired":
+		return htmlExpiredOrg
 	}
 	return nil
 }
