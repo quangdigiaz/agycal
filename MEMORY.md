@@ -64,6 +64,19 @@ ahead origin (chờ anh Quang duyệt); dọn container `agycal-notes`:3008 +
 
 ## 6. Nhật ký
 
+- 2026-11-30 (vbsec RE-SCAN, Devin, không code): quét lại toàn repo sau khi push
+  `74dacae`. Kết quả: **WARN** (xem `vbsec-reports/scan-2026-11-30-195845.md`,
+  validator pass). 29 finding cũ verify là đã vá đúng; phát hiện 40 finding sót/
+  mới: **7 HIGH** (microsoft `mail` unverified; oauth state session-binding
+  bypass qua API-key; api_keys sống sót sau reset; cancel booking đã-qua vẫn
+  refund; troubleshoot bypass bằng cách add victim làm host ET mình; slots
+  `from=0001` CPU DoS; MCP confirm token self-answerable + reason→email),
+  **14 MEDIUM** (troubleshoot work_windows leak; archive secondary host;
+  reschedule ended booking; claim→approval parity; public GET booking IDOR;
+  late-payment-cancelled; stripe price snapshot; livekit recording race +
+  stop-fail; twilio legacy plaintext không blank; sms no per-recipient cooldown;
+  mcp marker forgeable + unmarked fields; mcp get_event_type private ET),
+  **19 LOW**. Next: plan fix vòng 2 trước khi deploy public.
 - 2026-11-30 (vbsec remediation DONE — Devin, đã commit): 29 finding → 14 commit
   trên master (`82d5c95` MCP boundary+confirm gate; `9a15a2a` OAuth state
   nonce+TTL+session binding + zoom rate limit, migration 00082; `fad584f`
@@ -262,3 +275,31 @@ ahead origin (chờ anh Quang duyệt); dọn container `agycal-notes`:3008 +
   - Lưu ý tree đang có WIP người khác (caldav ICS bound, mcp untrusted
     wrap, sms_twilio) — ics_test.go có 1 constant overflow vet lỗi
     sẵn có, không phải của lượt này.
+- 2026-11-30 (vbsec round-2: 16 task → 11 commit fix(security), chưa push):
+  - Scan lại (subagent, 14 chunk): 29 finding cũ verify đã vá; nhưng săn sâu
+    hơn ra 40 finding mới/sót → report `vbsec-reports/scan-2026-11-30-195845.md`,
+    verdict WARN (0 CRIT, 7 HIGH, 14 MED, 19 LOW). Plan:
+    `_tasks/plans/2026-11-30_vbsec-fixes-round2.md` — anh duyệt 20:xx.
+  - Triển khai subagent-driven, wave nhỏ (4-7 agent/lần) tránh OOM MSYS.
+    Commit trên master theo task (1d81825..2374d0c):
+    T1+T2 microsoft oid+tid + oauth_link cookie · T3 revoke api_keys +
+    reauth-mint · T4+T10 lifecycle guards + public DTO + manage no-store ·
+    T5 troubleshooter self/admin disclosure + host-add gate · T6 slots clamp
+    [today, min(max_future_days,366)] + ctx · T7+T16 mcp wrapUntrusted +
+    single-use challenge không trả model + is_public parity + refresh 90d ·
+    T8 stripe snapshot (00086) + late-payment refund + paid conversion
+    server-verified · T9 livekit per-room lock recording+handoff · T11
+    archive secondary-host guard (tx) · T12 sms sweep 00090 + per-recipient
+    cooldown + error truncate · T13 email_from CRLF + resend safe transport
+    + test/invite limiter · T14+T15 limiter setup/oauth/invites +
+    frame-ancestors self + panic type-only + caldav creds/u.Redacted +
+    CLI secret env/stdin.
+  - Migration mới: 00084, 00085, 00086, 00090 (sms sweep dời 85→90 do
+    conflict với oauth_link_cookie).
+  - Sót agent vá tay: api_test.go/manage_test.go fixture ngày tương lai
+    (futureStamp/nextMonday); troubleshoot test thiếu IsAdmin; invite_delivery
+    giữ trong public DTO; archive test mới.
+  - Verify: build+vet sạch; `go test ./internal/...` xanh toàn bộ trừ 2 lỗi
+    môi trường Windows không liên quan: keyvault secret_test check chmod
+    0600 (no-op trên Windows, lỗi sẵn có), llm build bị lock file temp.
+  - Còn mở: chưa push; chưa rescan vbs lần 3 (chờ anh duyệt).
