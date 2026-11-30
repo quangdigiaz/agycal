@@ -1,0 +1,49 @@
+# Project Tracker — agycal
+# Cách dùng: cập nhật status khi hoàn thành task.
+# Khởi động: đọc AGENTS.md + OWNER-PROFILE.md + WORKSPACE-STATUS.md + MEMORY.md
+# (tất cả ở gốc repo — repo agycal chính là workspace root).
+
+project:
+  name: agycal
+  description: "Hệ thống booking/scheduling — fork Calnode (Apache-2.0, Go+SQLite), port clean-room tính năng calrs"
+  version: 0.0.0
+  last_updated: 2026-11-30
+  repo: https://github.com/quangdigiaz/agycal
+  visibility: public
+  license: Apache-2.0
+
+phases:
+  - id: phase-0-scaffold-2026-11-30
+    name: "Phase 0 — Khung workspace (kế thừa layout agymem)"
+    status: completed
+    priority: p0
+    notes: >
+      Dựng khung giống agymem: file luật/trạng thái ở gốc (AGENTS, AGENTS-DEV,
+      ARCHITECTURE stub, README, OWNER-PROFILE, WORKSPACE-STATUS, MEMORY,
+      project-tracker), docs/DECISIONS.md, _tasks/ 6 thư mục + MEMORY.template,
+      tools/check-layout.mjs, .gitignore, .gitattributes, LICENSE MIT.
+      git init xong. Gate layout PASS. Chưa commit, chưa có remote.
+      Cố ý chưa có code/test/package — chờ chốt stack (DECISIONS mục Còn mở).
+
+  - id: phase-1-product-decision-2026-11-30
+    name: "Phase 1 — Chốt sản phẩm: fork Calnode + clean-room port calrs"
+    status: completed
+    priority: p0
+    notes: >
+      Anh Quang chọn A (Calnode, Apache-2.0) thay calrs (AGPL-3.0) vì giữ quyền
+      đóng gói thương hiệu/SaaS; đổi tên repo agymail → agycal (D5). Luật
+      clean-room chốt ở D4: port tính năng calrs (resources, approval, buffer)
+      chỉ qua spec hành vi — cấm copy/decompile code AGPL (từ chối đề xuất
+      dùng morluto/rea). Còn mở: D6 remote, D7 cách fork, D8 thứ tự port.
+
+  - id: phase-2-import-calnode
+    name: "Phase 2 — Nhập code Calnode (clone giữ history) + chạy/test kỹ trong Docker"
+    status: pending
+    priority: p0
+    notes: >
+      D7: clone Calnode giữ lịch sử, thêm remote upstream để pull update.
+      D8: test kỹ toàn bộ tính năng trong Docker TRƯỚC khi port calrs;
+      vi.json cuối cùng. Sau khi nhập: verify build/chạy thật, cập nhật
+      AGENTS-DEV §3 (lệnh cài/test/build) và ARCHITECTURE.md mô tả code thật.
+      Còn mở: D9 — môi trường test (đề xuất Docker trên VPS Linux; chờ anh
+      làm rõ "instabox").
