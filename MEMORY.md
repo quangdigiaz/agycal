@@ -36,18 +36,16 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Luật clean-room cho port calrs | ✅ | D4 — cấm copy/decompile code AGPL |
 | Code / fork Calnode | ✅ | Giữ full history + remote `upstream` (D7) |
 | Calnode chạy thật trên Instabox | ✅ | ghcr image, `/admin/` HTTP 200 (commit a06846f) |
-| Port P1: host approval | 🟡 | Code + unit test xong; chờ Docker verify |
+| Port P1: host approval | ✅ | Verify thật Instabox (commit 4c24c29) |
+| Port P2: resources/rooms | ✅ | Verify thật Instabox (0030315 + follow-ups c2cae40/a4e8345) |
+| Port P3a: frequency limits | ✅ | Verify thật Instabox (e195ff9) |
 
 ## 3. Việc kế tiếp
 
-1. **Đang làm — P1 host approval** (`_tasks/plans/2026-11-30_host-approval.md`):
-   migration 00074 + `bookings.approval_state` (none/pending/approved/declined/
-   expired) + event_types 3 cột; approve/decline API; pending giữ chỗ theo
-   `pending_blocks_slot`; worker expiry sweep; email + 4 webhook events.
-   Còn: build image trên Instabox + test luồng thật qua REST, UI admin chưa có
-   field cho 3 cột (API hoạt động), approval trên paid event type đang bị bỏ qua
-   (payment path thắng — đã ghi trong code).
-2. Sau P1: resources/rooms (P2) → limits/rules sâu hơn (P3) → `vi.json` cuối (D8).
+1. **P3b — watcher teams** (còn lại của `_tasks/plans/2026-11-30_frequency-limits.md`,
+   phase con riêng): nhóm watcher nhận/thấy booking — chưa implement.
+2. Các gap tiếp theo trong research: SMS (P5), host-only notes (P6),
+   availability troubleshooter (P7), `vi.json` (P8, cuối theo D8).
 
 ## 4. Quyết định đã chốt
 
@@ -86,3 +84,29 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
   Verify: `go build ./...` OK (frontend stub), `go vet` handler+server OK,
   `go test` booking/mailer/worker/handler PASS (handler 49.7s). Còn mở: Docker
   image trên Instabox + luồng thật; UI admin chưa có field (dùng API).
+- 2026-11-30 (P3a frequency limits, commit e195ff9):
+  - `internal/db/migrations/00077_frequency_limits.sql`: +`limit_per_day`/
+    `week`/`month`/`year` (NULL = không giới hạn) + `limit_per_member` trên
+    event_types.
+  - `internal/booking/booking.go`: `FrequencyLimits`, `CappedWindow`,
+    `Windows(t)` (day=UTC date, week=ISO Monday→+7d, month, year),
+    `ErrFrequencyLimitReached`, `CreateParams.Limits`.
+  - `internal/booking/service.go`: `memberOverLimit` (đếm qua booking_hosts
+    trên MỌI event type), RR/fixed lọc host chạm cap, ET-level check trong tx;
+    pending chỉ đếm khi `pending_blocks_slot=1`, cancelled/declined/expired
+    giải phóng quota.
+  - `internal/handler`: `bookableEventType.Limits` + loadBookableEventType,
+    cả 2 path Create (REST + createBookingForSlug/MCP/assistant) truyền
+    `et.Limits`; 422 `err_frequency_limit` ở REST/assistant/MCP;
+    `filterSlotsByLimits` trong slots_handler ẩn slot cửa sổ đủ quota;
+    event_type create/patch/duplicate đọc/ghi 5 cột; test coverage list cập nhật.
+  - `internal/booking/limits_test.go`: 9 test (day/week/month/year cap, boundary,
+    cancel/decline release, pending blocking, per-member cross-ET, RR skip capped
+    host, zero-limit, ET-cap không theo người).
+  - UI: block "Booking frequency limits" trong tab Scheduling của event-type
+    editor (en+fr keys, `api.ts` EventType fields).
+  Verify: `go test` booking (9 test mới) + handler (full, 49.5s) xanh; vet OK;
+  vite build OK. Docker Instabox thật (container agycal-lim, port 3005):
+  setup → seed availability 7 ngày → ET `limit_per_day=1` (echo đủ field) →
+  POST bookings 2026-12-07T10:00 **201** → cùng ngày 14:00 **422**
+  `err_frequency_limit` → 2026-12-08 **201**; GET slots ngày cạn quota `[]`.

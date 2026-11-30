@@ -6,6 +6,21 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (khuya — P3a frequency limits DONE, verify thật trên Instabox):**
+port theo `_tasks/plans/2026-11-30_frequency-limits.md`. Migration 00077:
+`event_types.limit_per_day/week/month/year` (NULL = không giới hạn) +
+`limit_per_member`. Check chạy TRONG tx `Create` (race-safe); per-member đếm
+booking của host trên MỌI event type qua `booking_hosts`, RR bỏ qua host đã
+chạm cap; lỗi riêng `ErrFrequencyLimitReached` → HTTP 422 `err_frequency_limit`
+(REST + assistant + MCP). Slots endpoint ẩn slot trong cửa sổ đã đủ quota.
+Event-type CRUD + duplicate đọc/ghi 5 cột; UI admin: block "Booking frequency
+limits" trong tab Scheduling (en+fr). 9 test mới `limits_test.go` xanh;
+`go build`/`vet`/`test` booking+handler xanh. Docker verify thật trên Instabox
+(commit `e195ff9`, container `agycal-lim` port 3005): ET `limit_per_day=1` →
+booking 201 → booking thứ 2 cùng ngày 422 `err_frequency_limit` → ngày hôm
+sau 201; slots ngày cạn quota trả `[]`. **Còn mở:** P3b watcher teams;
+`vi.json` cuối (D8).
+
 **2026-11-30 (khuya — P2 resources/rooms DONE, verify thật trên Instabox):**
 port tính năng thứ hai theo `_tasks/plans/2026-11-30_resources.md`. Migration
 00076 (`resources`, `event_type_resources`, `booking_resources`); claim resource

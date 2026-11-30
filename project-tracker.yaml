@@ -67,5 +67,22 @@ phases:
       CRUD /v1/resources owner-scoped; resource_ids trên event type (reject
       resource không sở hữu). 7 unit test xanh; Docker verify thật trên
       Instabox (commit 0030315): conflict resource-thuần 409, capacity bump
-      201, slots [] khi pool cạn, release sau cancel 201. Còn mở: UI admin
-      chưa có màn resources.
+      201, slots [] khi pool cạn, release sau cancel 201. Follow-ups done:
+      duplicate copy resource link (c2cae40), UI admin "Shared resources"
+      (c2cae40), resource_names trên booking JSON (a4e8345).
+
+  - id: phase-5-port-frequency-limits
+    name: "Phase 5 — Port P3a: frequency limits (clean-room từ spec calrs)"
+    status: done
+    priority: p0
+    notes: >
+      Plan _tasks/plans/2026-11-30_frequency-limits.md. Migration 00077:
+      limit_per_day/week/month/year + limit_per_member trên event_types.
+      Enforce trong tx Create (ErrFrequencyLimitReached → 422
+      err_frequency_limit trên REST/assistant/MCP); per-member đếm booking của
+      host trên mọi event type; RR bỏ qua host chạm cap; slots ẩn slot cửa sổ
+      đủ quota; CRUD + duplicate + UI editor. 9 unit test xanh; Docker verify
+      thật Instabox (commit e195ff9, agycal-lim:3005): limit_per_day=1 →
+      booking 201 → cùng ngày 422 → ngày sau 201, slots [] đúng ngày cạn.
+      Còn mở: P3b watcher teams; sau đó P5 SMS / P6 host-only notes /
+      P7 availability troubleshooter / P8 vi.json.
