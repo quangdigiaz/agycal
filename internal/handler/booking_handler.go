@@ -1450,6 +1450,61 @@ func (h *Handler) notifyHosts(ctx context.Context, b *booking.Booking, bData mai
 	return primaryPrefs, confirmFailed
 }
 
+// watcherRows is one watcher of an event type (migration 00078) who is not
+// already a host of the booking — the subset that actually gets notified.
+type watcherRow struct {
+	UserID, Name, Email string
+}
+
+// watchersOf returns the event type's active watchers who are not already
+// hosts on this booking (a host already gets the host email; a second copy as
+// "watcher" would be noise).
+func (h *Handler) watchersOf(ctx context.Context, eventTypeID, bookingID string) []watcherRow {
+	rows, err := h.db.QueryContext(ctx, `
+		SELECT u.id, u.name, u.email
+		FROM event_type_watchers etw JOIN users u ON u.id = etw.user_id
+		WHERE etw.event_type_id = ? AND u.archived_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM booking_hosts bh
+		                  WHERE bh.booking_id = ? AND bh.user_id = u.id)`,
+		eventTypeID, bookingID)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "load watchers", "error", err, "booking_id", bookingID)
+		return nil
+	}
+	defer rows.Close()
+	var out []watcherRow
+	for rows.Next() {
+		var w watcherRow
+		if err := rows.Scan(&w.UserID, &w.Name, &w.Email); err != nil {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// notifyWatchers emails the event type's watchers the host-style confirmation
+// so they see the new booking and can claim it. They are not hosts, so no ICS
+// invite is attached — the mail is a notification, not a calendar event.
+// Returns whether any send failed (folded into confirm_failed like host mail).
+func (h *Handler) notifyWatchers(ctx context.Context, b *booking.Booking, bData mailer.BookingData) bool {
+	failed := false
+	for _, w := range h.watchersOf(ctx, b.EventTypeID, b.ID) {
+		prefs := h.hostPrefsOrDefault(ctx, b.ID, w.UserID)
+		if !prefs.NotifyHostBooking {
+			continue
+		}
+		hd := h.hostBookingData(ctx, bData, assignedHost{UserID: w.UserID, Name: w.Name, Email: w.Email}, b.InviteDelivery, b.UpdatedAt)
+		hd.AttachICS = false // notification only — a watcher does not attend yet
+		if err := sendWithRetry(ctx, h.logger, b.ID, "watcher/"+w.UserID, func() error {
+			return mailer.SendConfirmationToHost(ctx, h.mailer, hd)
+		}); err != nil {
+			failed = true
+		}
+	}
+	return failed
+}
+
 // sendWithRetry delivers one confirmation email with a single retry: transient
 // SMTP stalls and 5xx blips are the common loss mode, and dispatch runs in the
 // background where waiting a few seconds costs nothing. Returns the final error;
@@ -1562,6 +1617,11 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	mailCtx, cancelMail := context.WithTimeout(context.Background(), dispatchMailBudget)
 	defer cancelMail()
 	primaryPrefs, confirmFailed := h.notifyHosts(mailCtx, b, bData, hosts, livekitHostURL)
+	// Watchers (migration 00078) also hear about the new booking so they can
+	// claim it — same mail budget, failures fold into confirm_failed.
+	if h.notifyWatchers(mailCtx, b, bData) {
+		confirmFailed = true
+	}
 
 	// Attendee confirmation, once. "With:" names the primary host; gated on the
 	// primary host's notification preference (matches prior behaviour).
@@ -1663,6 +1723,19 @@ func (h *Handler) dispatchBookingRequest(b *booking.Booking, in bookingConfirmat
 	}); err != nil {
 		h.logger.Error("pending request attendee mail", "error", err, "booking_id", b.ID)
 	}
+	// Watchers (migration 00078) see pending requests too — a watcher's job is
+	// exactly to notice incoming bookings and claim them.
+	for _, w := range h.watchersOf(ctx, b.EventTypeID, b.ID) {
+		if w.Email == "" {
+			continue
+		}
+		d := h.hostBookingData(ctx, bData, assignedHost{UserID: w.UserID, Name: w.Name, Email: w.Email}, booking.InviteByCalnode, b.UpdatedAt)
+		if err := sendWithRetry(ctx, h.logger, b.ID, "watcher-request", func() error {
+			return mailer.SendPendingToHost(ctx, h.mailer, d)
+		}); err != nil {
+			h.logger.Error("pending request watcher mail", "error", err, "booking_id", b.ID, "watcher", w.UserID)
+		}
+	}
 }
 
 // bookingConfirmationInputFor rebuilds the side-effect input for an existing
@@ -1744,6 +1817,37 @@ func (h *Handler) DeclineBooking(w http.ResponseWriter, r *http.Request) {
 	}
 	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
 	go h.dispatchBookingDeclined(b, req.Reason) // #nosec G118 -- deliberately its own context.Background()
+}
+
+// ClaimBooking handles POST /v1/bookings/{id}/claim: a watcher of the booking's
+// event type takes a seat on it (migration 00078). Only watchers may claim —
+// the service enforces that; a member who also hosts the booking gets 409.
+func (h *Handler) ClaimBooking(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	id := r.PathValue("id")
+	if err := h.bookingSvc.Claim(r.Context(), user.ID, id); err != nil {
+		switch {
+		case errors.Is(err, booking.ErrNotFound):
+			h.writeError(w, http.StatusNotFound, "booking not found")
+		case errors.Is(err, booking.ErrNotWatcher):
+			h.writeError(w, http.StatusForbidden, "you are not a watcher of this event type")
+		case errors.Is(err, booking.ErrAlreadyCancelled):
+			h.writeError(w, http.StatusConflict, "booking is cancelled")
+		case errors.Is(err, booking.ErrHostAlreadyAssigned):
+			h.writeError(w, http.StatusConflict, "you already host this booking")
+		default:
+			h.logger.ErrorContext(r.Context(), "claim booking", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+		}
+		return
+	}
+	b, err := h.bookingSvc.Get(r.Context(), id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch claimed booking", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
 }
 
 // writeApprovalError maps SetApproval's errors onto the shared HTTP codes:

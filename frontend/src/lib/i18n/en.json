@@ -1802,7 +1802,10 @@
       "rotationEmpty": "Add people or a team to the rotation.",
       "togetherEmpty": "Add the people who attend this meeting.",
       "requiredExplain": "Required hosts always attend and must be free for a slot to open.",
-      "optionalExplain": "Optional hosts join only when they're free — they never block a slot."
+      "optionalExplain": "Optional hosts join only when they're free — they never block a slot.",
+      "watchers": "Watchers",
+      "watchersHint": "Members who see this event's bookings in their list and get notified when one lands. They can claim a booking to host it — they never rotate in automatically.",
+      "watchersEmpty": "No members to watch yet."
     },
     "notifications": {
       "reminders": "Reminders",

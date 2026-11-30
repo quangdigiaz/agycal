@@ -62,6 +62,16 @@ const hostsBooking = `(bookings.host_id = ? OR EXISTS (
 		SELECT 1 FROM booking_hosts bh
 		WHERE bh.booking_id = bookings.id AND bh.user_id = ?))`
 
+// hostsOrWatchesBooking is the ViewerID visibility rule (migration 00078):
+// a member sees bookings they host AND bookings of event types they watch —
+// watchers exist precisely to see a team's bookings without hosting them.
+// Takes the user id three times.
+const hostsOrWatchesBooking = `(bookings.host_id = ? OR EXISTS (
+		SELECT 1 FROM booking_hosts bh
+		WHERE bh.booking_id = bookings.id AND bh.user_id = ?) OR EXISTS (
+		SELECT 1 FROM event_type_watchers etw
+		WHERE etw.event_type_id = bookings.event_type_id AND etw.user_id = ?))`
+
 // teamHostsBooking matches bookings hosted by any member of a team. Teams associate
 // with bookings through people, not through the event type: event_types.team_id
 // exists but nothing writes it, because a team is a shortcut for populating
@@ -103,8 +113,8 @@ func (f ListFilter) where(includeWhen bool) (string, []any) {
 		conds = append(conds, "bookings.status != 'cancelled'")
 	}
 	if f.ViewerID != "" {
-		conds = append(conds, hostsBooking)
-		args = append(args, f.ViewerID, f.ViewerID)
+		conds = append(conds, hostsOrWatchesBooking)
+		args = append(args, f.ViewerID, f.ViewerID, f.ViewerID)
 	}
 	if f.HostID != "" {
 		conds = append(conds, hostsBooking)

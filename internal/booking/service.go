@@ -847,6 +847,51 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 	return nil
 }
 
+// Claim lets a watcher of the booking's event type take a seat on the booking
+// (migration 00078): they are inserted into booking_hosts as a non-primary
+// host. Watching is the only gate — the caller must appear in
+// event_type_watchers for this booking's event type, and the booking must not
+// be cancelled. Claiming a booking the caller already hosts returns
+// ErrHostAlreadyAssigned; the UNIQUE(booking_id, user_id) constraint is the
+// backstop if two claims race.
+func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
+	var etID, status string
+	var watching, alreadyHost int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT b.event_type_id, b.status,
+		       EXISTS (SELECT 1 FROM event_type_watchers etw
+		               WHERE etw.event_type_id = b.event_type_id AND etw.user_id = ?),
+		       EXISTS (SELECT 1 FROM booking_hosts bh
+		               WHERE bh.booking_id = b.id AND bh.user_id = ?)
+		FROM bookings b WHERE b.id = ?`, userID, userID, bookingID).
+		Scan(&etID, &status, &watching, &alreadyHost)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("booking: claim lookup: %w", err)
+	}
+	if watching == 0 {
+		return ErrNotWatcher
+	}
+	if status == "cancelled" {
+		return ErrAlreadyCancelled
+	}
+	if alreadyHost != 0 {
+		return ErrHostAlreadyAssigned
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO booking_hosts (id, booking_id, user_id, is_primary, needs_sync)
+		VALUES (?, ?, ?, 0, 1)`, uid.New(), bookingID, userID)
+	if err != nil {
+		if db.IsUniqueViolation(err) {
+			return ErrHostAlreadyAssigned
+		}
+		return fmt.Errorf("booking: claim insert: %w", err)
+	}
+	return nil
+}
+
 // memberOverLimit reports whether hostID has already reached the per-member
 // frequency caps (migration 00077, limit_per_member=1) for the windows
 // containing startAt — counted across ALL event types via booking_hosts,

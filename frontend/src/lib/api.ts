@@ -59,6 +59,7 @@ export type EventType = {
 	limit_per_month?: number;
 	limit_per_year?: number;
 	limit_per_member?: boolean;
+	watcher_ids?: string[];
 	price_cents: number; // 0 = free
 	currency: string;    // ISO 4217, lowercase (e.g. "usd")
 	created_at: string;

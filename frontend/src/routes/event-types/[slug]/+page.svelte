@@ -301,6 +301,8 @@
 	// Shared resources (rooms/chairs) — the pool this event consumes.
 	let allResources = $state<SharedResource[]>([]);
 	let resourceIds = $state<string[]>([]);
+	// Watchers (P3b) — members who see this event's bookings and can claim them.
+	let watcherIds = $state<string[]>([]);
 	let newResName = $state('');
 	let newResCap = $state(1);
 	let creatingRes = $state(false);
@@ -363,6 +365,8 @@
 			priceMajor = ((et.price_cents ?? 0) / 100).toFixed(2);
 			reminders = et.reminders ?? [];
 			resourceIds = et.resource_ids ?? [];
+			watcherIds = et.watcher_ids ?? [];
+			loadMembers(); // the watcher picker needs the member list even in "just me" mode
 			if (et.routing_mode === 'round_robin') { hostScope = 'people'; staffing = 'rotate'; }
 			else if (et.routing_mode === 'collective') { hostScope = 'people'; staffing = 'together'; }
 			else { hostScope = 'me'; }
@@ -432,6 +436,7 @@
 				rr_strategy: rrStrategy,
 				reminders,
 				resource_ids: resourceIds,
+				watcher_ids: watcherIds,
 				// Not `|| null`: this form always saves the whole page state, so a blanked
 				// field must send '' to actually clear it. The API treats null as "leave
 				// unchanged" (for partial-PATCH callers), which would silently keep the old
@@ -1168,6 +1173,33 @@
 					</div>
 				{/if}
 			{/if}
+
+			<!-- Watchers (P3b): see bookings + can claim, never rotate in -->
+			<div class="mt-6 border-t pt-5 space-y-1.5">
+				<p class="text-sm font-medium">{$t('eventTypeEditor.hosts.watchers')}</p>
+				<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.hosts.watchersHint')}</p>
+				{#if members.filter((m) => !m.archived).length === 0}
+					<p class="text-xs text-muted-foreground italic">{$t('eventTypeEditor.hosts.watchersEmpty')}</p>
+				{:else}
+					<div class="mt-2 space-y-1.5">
+						{#each members.filter((m) => !m.archived) as m (m.id)}
+							<label class="flex items-center gap-2 text-sm">
+								<input
+									type="checkbox"
+									class="h-4 w-4 rounded border-input"
+									checked={watcherIds.includes(m.id)}
+									onchange={(e) => {
+										const on = (e.currentTarget as HTMLInputElement).checked;
+										watcherIds = on ? [...watcherIds, m.id] : watcherIds.filter((id) => id !== m.id);
+									}}
+								/>
+								<span>{m.name}</span>
+								<span class="text-xs text-muted-foreground">{m.email}</span>
+							</label>
+						{/each}
+					</div>
+				{/if}
+			</div>
 		</div>
 	</div>
 </div>

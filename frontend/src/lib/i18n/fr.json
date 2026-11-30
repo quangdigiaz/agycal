@@ -1802,7 +1802,10 @@
 			"rotationEmpty": "Ajoutez des personnes ou une équipe à la rotation.",
 			"togetherEmpty": "Ajoutez les personnes qui participent à cette réunion.",
 			"requiredExplain": "Les hôtes obligatoires participent toujours et doivent être libres pour qu'un créneau s'ouvre.",
-			"optionalExplain": "Les hôtes facultatifs ne rejoignent que s'ils sont libres — ils ne bloquent jamais un créneau."
+			"optionalExplain": "Les hôtes facultatifs ne rejoignent que s'ils sont libres — ils ne bloquent jamais un créneau.",
+			"watchers": "Observateurs",
+			"watchersHint": "Membres qui voient les réservations de cet événement et sont notifiés. Ils peuvent réclamer une réservation pour l'accueillir — ils n'entrent jamais dans la rotation.",
+			"watchersEmpty": "Aucun membre à observer."
 		},
 		"notifications": {
 			"reminders": "Rappels",

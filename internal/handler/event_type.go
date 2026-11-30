@@ -85,6 +85,11 @@ type eventTypeJSON struct {
 	// 00076): a booking claims one unit from whichever resource still has
 	// capacity. Empty = the event type consumes no resource.
 	ResourceIDs []string `json:"resource_ids"`
+	// WatcherIDs lists workspace members watching this event type (migration
+	// 00078): they see its bookings, get the host notification email, and can
+	// claim a booking to become one of its hosts. They never rotate in as
+	// hosts themselves.
+	WatcherIDs []string `json:"watcher_ids"`
 	// Archived is true when the event type has been archived — hidden from the default
 	// list, with is_active forced off so it stops taking bookings. Reversible.
 	Archived bool `json:"archived"`
@@ -198,6 +203,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	}
 	et.Reminders = []int{} // initialise to non-nil so JSON encodes as [] not null
 	et.ResourceIDs = []string{}
+	et.WatcherIDs = []string{}
 	return &et, nil
 }
 
@@ -342,6 +348,57 @@ func (h *Handler) replaceEventTypeResources(ctx context.Context, etID, ownerID s
 // event type's owner doesn't own (or that doesn't exist).
 var errResourceNotOwned = errors.New("resource_ids must name resources you own")
 
+// loadWatchers fetches the watcher user ids (migration 00078) — mirrors
+// loadResources.
+func (h *Handler) loadWatchers(ctx context.Context, etID string, et *eventTypeJSON) error {
+	rows, err := h.db.QueryContext(ctx,
+		`SELECT user_id FROM event_type_watchers WHERE event_type_id = ?`, etID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return err
+		}
+		et.WatcherIDs = append(et.WatcherIDs, uid)
+	}
+	return rows.Err()
+}
+
+// errWatcherNotMember rejects a watcher_ids update that names an archived or
+// nonexistent user — watching is a member property, so a bad id is a 400, not
+// a skip.
+var errWatcherNotMember = errors.New("watcher_ids must name active workspace members")
+
+// replaceEventTypeWatchers rewrites the event type's watcher list. Every id
+// must be an active (non-archived) workspace member — an unknown or archived
+// id is a 400, not a skip, matching the resource_ids ownership rule.
+func (h *Handler) replaceEventTypeWatchers(ctx context.Context, etID string, ids []string) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `DELETE FROM event_type_watchers WHERE event_type_id = ?`, etID); err != nil {
+		return err
+	}
+	for _, uid := range ids {
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND archived_at IS NULL`, uid).Scan(&active); err != nil {
+			return err
+		}
+		if active == 0 {
+			return errWatcherNotMember
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_type_watchers (event_type_id, user_id) VALUES (?, ?)`, etID, uid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // validReminderHours is the allowed set of hours_before values.
 var validReminderHours = map[int]bool{1: true, 2: true, 4: true, 8: true, 12: true, 24: true, 48: true, 72: true, 168: true}
 
@@ -372,6 +429,7 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		PendingBlocksSlot    *bool    `json:"pending_blocks_slot"`
 		RequestExpiryMinutes *int     `json:"request_expiry_minutes"`
 		ResourceIDs          []string `json:"resource_ids"`
+		WatcherIDs           []string `json:"watcher_ids"`
 		LimitPerDay          *int     `json:"limit_per_day"`
 		LimitPerWeek         *int     `json:"limit_per_week"`
 		LimitPerMonth        *int     `json:"limit_per_month"`
@@ -570,6 +628,17 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(req.WatcherIDs) > 0 {
+		if err := h.replaceEventTypeWatchers(r.Context(), id, req.WatcherIDs); err != nil {
+			if errors.Is(err, errWatcherNotMember) {
+				h.writeError(w, http.StatusBadRequest, errWatcherNotMember.Error())
+				return
+			}
+			h.logger.ErrorContext(r.Context(), "create event type: link watchers", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 
 	row := h.db.QueryRowContext(r.Context(), selectETCols+" WHERE id = ?", id)
 	et, err := scanEventType(row)
@@ -580,6 +649,11 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.loadResources(r.Context(), et.ID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "fetch created event type: load resources", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadWatchers(r.Context(), et.ID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch created event type: load watchers", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -650,6 +724,11 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if err := h.loadWatchers(r.Context(), et.ID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "get event type: load watchers", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	h.writeJSON(w, http.StatusOK, et)
 }
 
@@ -697,6 +776,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		Currency             *string  `json:"currency"`
 		Reminders            []int    `json:"reminders"`     // nil = don't touch; [] = clear all
 		ResourceIDs          []string `json:"resource_ids"`  // nil = don't touch; [] = clear all
+		WatcherIDs           []string `json:"watcher_ids"`   // nil = don't touch; [] = clear all
 		LimitPerDay          *int     `json:"limit_per_day"` // nil = don't touch; <=0 clears (NULL)
 		LimitPerWeek         *int     `json:"limit_per_week"`
 		LimitPerMonth        *int     `json:"limit_per_month"`
@@ -1111,6 +1191,17 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.WatcherIDs != nil {
+		if err := h.replaceEventTypeWatchers(r.Context(), etID, req.WatcherIDs); err != nil {
+			if errors.Is(err, errWatcherNotMember) {
+				h.writeError(w, http.StatusBadRequest, errWatcherNotMember.Error())
+				return
+			}
+			h.logger.ErrorContext(r.Context(), "patch event type: replace watchers", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 
 	// effectiveSlug, not slug: a rename above moved the row out from under the name this
 	// request arrived on, and re-reading by that name would 404 a patch that succeeded.
@@ -1128,6 +1219,11 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.loadResources(r.Context(), etID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "fetch patched event type: load resources", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadWatchers(r.Context(), etID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "fetch patched event type: load watchers", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}

@@ -20,6 +20,9 @@ var (
 	// (e.g. a collective's co-host). Moving the primary seat onto them would collapse two
 	// seats into one, which booking_hosts' UNIQUE(booking_id, user_id) rightly refuses.
 	ErrHostAlreadyAssigned = errors.New("booking: host already attends this booking")
+	// ErrNotWatcher: a claim attempted by someone not on the event type's
+	// watcher list (migration 00078).
+	ErrNotWatcher = errors.New("booking: you are not a watcher of this event type")
 )
 
 // Who sends a booking's calendar invite to the booker (event_types/bookings.invite_delivery,

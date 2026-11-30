@@ -534,6 +534,7 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("POST /v1/bookings/{id}/cancel", h.RequireAuth(h.CancelBooking))
 	mux.HandleFunc("POST /v1/bookings/{id}/approve", h.RequireAuth(h.ApproveBooking))
 	mux.HandleFunc("POST /v1/bookings/{id}/decline", h.RequireAuth(h.DeclineBooking))
+	mux.HandleFunc("POST /v1/bookings/{id}/claim", h.RequireAuth(h.ClaimBooking))
 	mux.HandleFunc("DELETE /v1/bookings/{id}", h.RequireAuth(h.DeleteBooking))
 	mux.HandleFunc("PATCH /v1/bookings/{id}/reschedule", h.RequireAuth(h.RescheduleBooking))
 	mux.HandleFunc("POST /v1/bookings/{id}/reassign", h.RequireAuth(h.ReassignBooking))

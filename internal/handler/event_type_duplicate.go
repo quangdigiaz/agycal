@@ -64,6 +64,7 @@ type eventTypeChildren struct {
 	rules     []availabilityRuleCopy
 	reminders []int    // hours_before
 	resources []string // resource_ids — same owner keeps the same rooms
+	watchers  []string // user_ids — the same watchers keep watching the copy
 }
 
 // DuplicateEventType handles POST /v1/event-types/{slug}/duplicate.
@@ -194,6 +195,11 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.loadResources(r.Context(), newID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "duplicate event type: load resources", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadWatchers(r.Context(), newID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "duplicate event type: load watchers", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -340,6 +346,24 @@ func loadEventTypeChildren(ctx context.Context, tx *sql.Tx, srcID string) (*even
 		return nil, err
 	}
 
+	wRows, err := tx.QueryContext(ctx, `
+		SELECT user_id FROM event_type_watchers WHERE event_type_id = ?`, srcID)
+	if err != nil {
+		return nil, err
+	}
+	for wRows.Next() {
+		var uid string
+		if err := wRows.Scan(&uid); err != nil {
+			wRows.Close() // #nosec G104
+			return nil, err
+		}
+		c.watchers = append(c.watchers, uid)
+	}
+	wRows.Close() // #nosec G104
+	if err := wRows.Err(); err != nil {
+		return nil, err
+	}
+
 	return &c, nil
 }
 
@@ -383,6 +407,13 @@ func insertEventTypeChildren(ctx context.Context, tx *sql.Tx, newID string, c *e
 			INSERT INTO event_type_resources (event_type_id, resource_id)
 			VALUES (?, ?)`, newID, rid); err != nil {
 			return fmt.Errorf("copy resource link: %w", err)
+		}
+	}
+	for _, wid := range c.watchers {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO event_type_watchers (event_type_id, user_id)
+			VALUES (?, ?)`, newID, wid); err != nil {
+			return fmt.Errorf("copy watcher link: %w", err)
 		}
 	}
 	return nil
