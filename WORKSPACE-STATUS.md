@@ -6,6 +6,21 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (vbsec remediation — Devin, ĐÃ COMMIT 14 commit):** fix toàn bộ
+29 finding theo plan `_tasks/plans/2026-11-30_vbsec-fixes.md`, chia 2 wave
+sub-agent + review/commit tay. Commits `82d5c95..fe3ea34` trên master, chưa push.
+Verify: `go build ./...` + `go vet ./...` exit 0; `go test` handler 53.9s,
+booking 7.1s, server 0.9s, webhook 2.7s — tất cả xanh; `git diff --check` sạch;
+gofmt pass cuối đã commit riêng. **Còn mở: chạy lại vbs-scan-security để xác
+nhận verdict PASS** + push (chờ anh duyệt).
+
+**2026-11-30 (MCP security — Devin, chưa commit):** đã thêm MCP untrusted-data
+boundary, confirmation challenge cho cancel có reason sao chép từ guest_note/notes,
+và consent công khai notes/transcripts + side effects. Build/vet exit 0,
+full handler PASS 63.033s (552 test chính + 212 subtest, 0 fail/skip),
+regression 2 test chính + 8 subtest PASS 1.035s,
+gate layout PASS. Challenge hai lượt không thay thế phê duyệt độc lập từ người dùng.
+
 **2026-11-30 (đêm — P8 vi.json DONE, verify thật server local):**
 `internal/i18n/locales/vi.json` mới, đủ 191 key khớp en.json (guard
 same-keys + printf-verb parity xanh), bảng ngày/tháng/clock khớp CLDR qua

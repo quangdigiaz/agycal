@@ -105,3 +105,7 @@ __screenshots__/
 # NS8 Robot Framework test output (output.xml, log.html, report.html, screenshots)
 packaging/ns8/tests/outputs/
 frontend/package-lock.json
+
+# vbsec security-scan artifacts
+vbsec-reports/
+.vbsec-tmp/

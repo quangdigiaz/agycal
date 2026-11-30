@@ -64,6 +64,48 @@ ahead origin (chờ anh Quang duyệt); dọn container `agycal-notes`:3008 +
 
 ## 6. Nhật ký
 
+- 2026-11-30 (vbsec remediation DONE — Devin, đã commit): 29 finding → 14 commit
+  trên master (`82d5c95` MCP boundary+confirm gate; `9a15a2a` OAuth state
+  nonce+TTL+session binding + zoom rate limit, migration 00082; `fad584f`
+  revoke OAuth grants mọi đường reset password; `2443b1e` ICS linear unfold +
+  CRLF sanitize + HideManageLink; `914de52` twilio token encrypted 00083 +
+  sms webhook safe transport; `68e3681` revalidate capacity reschedule/approve +
+  ErrBookingEnded claim guard + 409 mapping; `8d77766` host_note viewer-scope +
+  troubleshooter gating + stripe webhook gate + amount/currency/session check;
+  `37b75bf` invite token log redaction; `3a386d6` webhook cap 50/user;
+  `4b26685` Cache-Control no-store RequireAuth; `424590a` destination cooldown
+  magic-link/reset 3/min+10/h; `51702e7` test sót invite+sms; `34e423c` batch
+  LOW: uid rand error, livekit promote-before-demote, DeleteUser tx,
+  paid-conversion guard; `fe3ea34` gofmt pass). Workflow: 2 wave × 5 sub-agent
+  file-disjoint, agent code+test không commit; parent review diff, vá mapping
+  409 còn thiếu, commit theo task. Verify cuối: build+vet exit 0; handler
+  53.9s / booking 7.1s / server 0.9s / webhook 2.7s xanh; `git diff --check`
+  sạch. **Chưa push. Còn mở: rerun vbs-scan-security để xác nhận PASS.**
+  Deviation: password-reset revoke xoá `oauth_access_tokens` (refresh_hash là
+  column, không có bảng riêng); limiter email là process-local trong handler
+  (server rateLimiter private, không import ngược được); stripe confirmation
+  đối chiếu giá/currency với ET hiện tại (chưa snapshot giá checkout);
+  challenge MCP có không expiry/single-use, không thay thế phê duyệt độc lập.
+
+- 2026-11-30 (MCP security, Devin, không commit): sửa `mcp.go`,
+  `mcp_test.go`, `mcp_oauth_authorize.go`: đánh dấu untrusted ở MCP-only,
+  instructions khi initialize; chặn cancel với reason ≥40 byte trùng verbatim
+  guest_note/notes bằng challenge HMAC bind booking+reason; kiểm quyền target trước
+  challenge, fail closed khi thiếu signing key. Consent nêu notes/transcripts,
+  write actions, notifications/refunds. Test qua MCP in-memory transport thật.
+  Lưu ý: challenge hai lượt KHÔNG chứng minh người dùng độc lập đã duyệt;
+  không có expiry/single-use và không dò transcript theo phạm vi task đã duyệt.
+  Attendees hiện không được `toBookingJSON` populate nên MCP không emit tên;
+  helper vẫn bọc Name nếu DTO có attendees. Mở rộng bọc Description trong
+  list_event_types để tránh cùng nội dung đi qua đường list mà không có marker.
+  Verify: `go build ./... && go vet ./...` exit 0; full handler
+  `go test ./internal/handler -count=1` PASS 56.755s; lần full `-v` cuối PASS
+  63.033s: 552 test chính + 212 subtest, 0 fail/skip; regression 2 test chính
+  (8 subtest) PASS 1.035s; gate layout PASS (988 file/21 markdown/30 link).
+  Test-first bị chặn lần đầu bởi thay đổi caldav song song đang chưa compile;
+  fixture mới đã sửa số phone/email trước khi regression xanh. Không có log
+  red chứng minh riêng lỗ hổng trên baseline chưa vá.
+
 - 2026-11-30: khởi tạo repo theo layout agymem (8 file gốc + `docs/DECISIONS.md`
   + `_tasks/` 6 thư mục + `tools/check-layout.mjs` + `.gitignore`/`.gitattributes`/
   `LICENSE`). Chiều: chốt fork Calnode, rename `agymail`→`agycal` (sed toàn bộ
@@ -187,3 +229,36 @@ ahead origin (chờ anh Quang duyệt); dọn container `agycal-notes`:3008 +
     (Xác nhận đặt lịch/Họ tên/Gặp trực tiếp/30 phút/Tháng N/Tiếng Việt
     trong switcher); `Accept-Language: vi-VN` → vi; không header → en;
     gate layout PASS (978 file).
+- 2026-11-30 (vbsec security scan, KHÔNG commit):
+  - Chạy skill vbs-scan-security LARGE mode: 14 chunk (13 lát dọc + 1
+    cross-cutting) qua sub-agent, 0 chunk failed.
+  - Verdict: **FAIL** — 29 findings (1 CRITICAL mcp.go LLM-PROMPT-INJECTION;
+    5 HIGH: invite-token log, password-reset không giết MCP OAuth token,
+    OAuth state CSRF calendar+zoom, ICS unfold O(n²), MCP excessive-agency;
+    13 MEDIUM; 10 LOW). Full report: `vbsec-reports/scan-2026-11-30-173653.md`
+    (đã gitignore `vbsec-reports/` + `.vbsec-tmp/`).
+  - 2 finding chạm code do mình port: host_note lộ cho watchers qua
+    enrichBookings (P6), troubleshooter lộ busy cá nhân cho watcher (P7).
+  - Chưa sửa gì (không bật --auto-fix); chờ anh duyệt hướng fix.
+- 2026-11-30 (vbsec fix: OAuth state CSRF calendar+zoom, KHÔNG commit):
+  - State mới: `provider|userID|nonce|issuedAt` (sep `\x1f`) vẫn qua
+    EncryptState cũ — chữ ký interface calendar.Provider KHÔNG đổi (khỏi
+    đụng microsoft/caldav/test stub); handler tự compose payload.
+  - Bảng mới `oauth_states` (migration 00082 — 81 đã bị WIP sms_twilio
+    chiếm): nonce PK + user_id + session_id + provider; callback
+    `DELETE ... RETURNING` = single-use atomic. TTL 10 phút check trên
+    issuedAt (encrypted → không forge được).
+  - `checkOAuthSession`: callback có session cookie hợp lệ KHÁC session
+    đã mint → reject; không cookie → vẫn cho qua (nonce là bearer
+    capability, giữ cookie-less flow). Tradeoff đã ghi trong comment.
+  - Zoom callback thêm `RateLimit(30, time.Minute)`; route vẫn public.
+  - Legacy 2-field state fail closed qua parseOAuthState (len!=4).
+  - File: migrations/00082_oauth_states.sql (mới), handler/oauth_state.go
+    (mới), handler/calendar.go, handler/zoom_connect.go, server.go,
+    handler/oauth_state_test.go (mới, 4 test).
+  - Verify: `go build ./...` xanh; `go test ./internal/handler
+    ./internal/gcal ./internal/zoom` xanh (60.5s/6.0s/0.9s); 4 test mới
+    PASS (SingleUse/Expired/LegacyRejected/WrongUser).
+  - Lưu ý tree đang có WIP người khác (caldav ICS bound, mcp untrusted
+    wrap, sms_twilio) — ics_test.go có 1 constant overflow vet lỗi
+    sẵn có, không phải của lượt này.
