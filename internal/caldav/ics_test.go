@@ -100,7 +100,7 @@ func TestParseICSDuration_Large(t *testing.T) {
 		{"P99999D", time.Duration(99999) * 24 * time.Hour, true},
 		{"PT123456789S", time.Duration(123456789) * time.Second, true},
 		{"P99999999999999999D", 0, false}, // overflows sanity bound
-		{"PT", 0, true},                 // no components — matches old behaviour (n=0)
+		{"PT", 0, true},                   // no components — matches old behaviour (n=0)
 		{"", 0, false},
 		{"X1D", 0, false},
 	}

@@ -30,16 +30,16 @@ const webhookDeliveryRetention = 30 * 24 * time.Hour
 
 // Worker polls the jobs table and processes pending jobs (webhooks, reminders).
 type Worker struct {
-	db         *sql.DB
-	svc        *webhook.Service
-	mailer     mailer.Mailer
-	logger     *slog.Logger
-	httpClient *http.Client
-	publicURL  string                                         // booker-facing base URL for outbound email links/assets
-	handlers   map[string]func(context.Context, string) error // custom job types (e.g. notetaker)
-	webhookAllowedCIDRs []*net.IPNet                          // WEBHOOK_ALLOWED_CIDRS — also passed to the SMS webhook sender
-	encKey              [32]byte                              // decrypts server_settings *_enc secrets (e.g. sms_twilio_token_enc)
-	done       chan struct{}
+	db                  *sql.DB
+	svc                 *webhook.Service
+	mailer              mailer.Mailer
+	logger              *slog.Logger
+	httpClient          *http.Client
+	publicURL           string                                         // booker-facing base URL for outbound email links/assets
+	handlers            map[string]func(context.Context, string) error // custom job types (e.g. notetaker)
+	webhookAllowedCIDRs []*net.IPNet                                   // WEBHOOK_ALLOWED_CIDRS — also passed to the SMS webhook sender
+	encKey              [32]byte                                       // decrypts server_settings *_enc secrets (e.g. sms_twilio_token_enc)
+	done                chan struct{}
 }
 
 // RegisterHandler registers a processor for a custom job type whose logic lives outside this

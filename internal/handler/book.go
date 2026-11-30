@@ -47,7 +47,7 @@ type bookPageData struct {
 	PhoneChoice bool
 	// PhoneRequired is the "we'll call you" location: the same phone field, but required,
 	// because the attendee's number is the only way the host can reach them.
-	PhoneRequired    bool
+	PhoneRequired bool
 	// SmsOptIn shows the optional "number for SMS updates" field when the event
 	// type texts confirmations or reminders (migration 00079). Hidden when the
 	// phone field already renders — that number doubles as the SMS contact.
@@ -428,10 +428,10 @@ func (h *Handler) PublicEventType(w http.ResponseWriter, r *http.Request) {
 		// doesn't have to rebuild it from duration_minutes (it used to hardcode " min",
 		// which both skipped translation and disagreed with the pages for >= 60 min).
 		// duration_minutes stays for clients that want the raw number.
-		"duration_label":            durationLabel(durMins, loc),
-		"location_type":             locType,
-		"allow_phone_call":          allowPhoneCall && onlineMeetingLocation(locType),
-		"phone_required":            locType == phoneOutboundLocation,
+		"duration_label":   durationLabel(durMins, loc),
+		"location_type":    locType,
+		"allow_phone_call": allowPhoneCall && onlineMeetingLocation(locType),
+		"phone_required":   locType == phoneOutboundLocation,
 		// sms_opt_in tells embed clients the event type texts the booker, so they
 		// can show an optional "number for SMS" field (they may not reuse `phone`,
 		// which selects the phone-call location).

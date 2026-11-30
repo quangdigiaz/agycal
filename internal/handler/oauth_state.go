@@ -66,7 +66,7 @@ func parseOAuthState(raw string) (oauthState, error) {
 }
 
 // mintOAuthState records a fresh single-use nonce for the connect flow and
-// returns it. sessionID is the caller's session-cookie value ('' for API-key
+// returns it. sessionID is the caller's session-cookie value (” for API-key
 // callers, who have no session to bind to).
 func (h *Handler) mintOAuthState(ctx context.Context, userID, sessionID, provider string) (string, error) {
 	b := make([]byte, 16)
@@ -127,7 +127,7 @@ func (h *Handler) checkOAuthSession(r *http.Request, st oauthState) bool {
 	return true
 }
 
-// sessionIDFromRequest returns the caller's session-cookie value ('' for
+// sessionIDFromRequest returns the caller's session-cookie value (” for
 // API-key-authenticated requests, which carry no cookie).
 func sessionIDFromRequest(r *http.Request) string {
 	if c, err := r.Cookie(sessionCookieName); err == nil {

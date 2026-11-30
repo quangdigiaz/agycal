@@ -21,7 +21,7 @@ import (
 	"github.com/calnode/calnode/internal/netutil"
 )
 
-// Config is the SMS slice of server_settings (migration 00079). Provider '' or
+// Config is the SMS slice of server_settings (migration 00079). Provider ” or
 // unrecognised means "off" — callers should check Enabled first.
 type Config struct {
 	Provider    string // "log" | "webhook" | "twilio"
