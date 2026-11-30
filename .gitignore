@@ -11,7 +11,6 @@ out/
 .next/
 coverage/
 *.tsbuildinfo
-
 # runtime data (never commit real user data)
 data/
 *.db
@@ -19,7 +18,6 @@ data/
 *.sqlite
 *.sqlite3
 *.sql.gz
-
 # secrets / local config
 .env
 .env.*
@@ -27,7 +25,6 @@ data/
 *.pem
 *.key
 secrets/
-
 # logs & local artifacts
 *.log
 logs/
@@ -35,18 +32,14 @@ logs/
 tmp/
 .DS_Store
 Thumbs.db
-
 # editor
 .idea/
 .vscode/
 *.swp
-
 # agent tooling state (máy cục bộ, không phải memory của dự án)
 .freebuff/
-
 # source upstream để audit (không commit)
 vendor/
-
 # Python (nếu stack chốt là Python)
 __pycache__/
 *.py[cod]
@@ -70,4 +63,44 @@ wheels/
 share/python-wheels/
 MANIFEST
 pip-log.txt
-pip-delete-this-directory.txt
+# Binaries (anchored to repo root so cmd/calnode/ source is not ignored)
+/calnode
+/calnode.exe
+# Local Claude Code tooling: per-developer dev-server config (launch.json) and the
+# machine-specific permission allowlist (settings.local.json) — never shared.
+/.claude/
+# Internal/strategy docs (PRD, roadmap, planning notes) — never published.
+# /docs/ itself is tracked normally; it's the public-facing reference set.
+/internal-docs/
+*.exe
+*.exe~
+# Build output
+# graphify skill output — knowledge-graph dumps; kept local for now (revisit later)
+/graphify-out/
+# Data (local dev DB)
+calnode-data/
+data-demo/
+*.db-shm
+*.db-wal
+# Environment — allow .env.example as a committed template
+# Go
+*.test
+coverage.out
+*.coverprofile
+*.prof
+__debug_bin
+# Editor
+*.swo
+# OS
+desktop.ini
+# sqlc generated — committed, but excluded from accidental manual edits
+# (remove this line if you want to exclude generated files from git)
+# internal/db/sqlc/
+# Node (admin UI)
+.svelte-kit/
+pnpm-debug.log*
+# Vitest browser-mode artifacts (failure screenshots / attachments)
+__screenshots__/
+.vitest-attachments/
+# NS8 Robot Framework test output (output.xml, log.html, report.html, screenshots)
+packaging/ns8/tests/outputs/

@@ -24,8 +24,10 @@ với ngày và lý do, đánh dấu dòng cũ là `superseded`.
 | D7 | 2026-11-30 | **Fork Calnode bằng clone giữ nguyên lịch sử git**, giữ remote `upstream` để pull update; đổi tên project/dịch vụ theo cách không phá đường pull (giống cách agymem xử lý D7/D8 — có gate định danh nếu cần). | Anh Quang chọn "dễ pull update" thay vì tách độc lập. |
 | D8 | 2026-11-30 | **Thứ tự làm**: nhập Calnode → chạy/test kỹ toàn bộ tính năng trong Docker → port tính năng calrs (clean-room, D4) → **tiếng Việt `vi.json` làm cuối cùng**. | Anh Quang chọn 2026-11-30: code hết, test kỹ trên Docker, rồi mới làm tiếng Việt. |
 
+| D9 | 2026-11-30 | **Môi trường test = Instabox** (dev box Linux qua SSH `ssh.instabox.sh:2222`, thư mục `/data/home`, nối với Orca). Verify đầu tiên của Phase 2 là `docker run hello-world` trong box — nếu Instabox không cho chạy Docker (container lồng container) thì fallback sang VPS Linux, báo anh trước. Token SSH **không** đi qua chat/repo — anh tự nhập ở phía Instabox/Orca. | Anh Quang chọn 2026-11-30 ("đã điền instabox" trong SETUP-INFO.md). |
+
 ## Còn mở (KHÔNG tự chọn — phải hỏi anh Quang)
 
 | ID | Câu hỏi |
 |---|---|
-| D9 | Môi trường test: em đề xuất **Docker trên VPS Linux** (môi trường deploy thật) — máy Windows cũng chạy được qua Docker Desktop nhưng chậm và lệch path. Anh Quang hỏi "instabox hay similar box" — em chưa rõ instabox là gì, cần anh làm rõ nếu ý anh là một dịch vụ cụ thể. |
+| D10 | Các mục còn trống trong `docs/SETUP-INFO.md` (domain test/prod, DNS, SMTP provider, tích hợp cần bật) — anh điền nốt khi rảnh; không chặn Phase 2 (import + test Docker chưa cần chúng). |

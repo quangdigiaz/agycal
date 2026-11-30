@@ -1,6 +1,4 @@
 * text=auto eol=lf
-*.png binary
-*.jpg binary
-*.webp binary
-*.gif binary
-*.ico binary
+*.sql text eol=lf
+*.go text eol=lf
+Dockerfile text eol=lf

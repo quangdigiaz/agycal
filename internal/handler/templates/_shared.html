@@ -1,0 +1,171 @@
+{{/*
+  Partials SHARED by the book, manage and directory public pages — parsed into all
+  three template sets so these pieces live in ONE place:
+    - chrome:     businessHeader, trackingHead, consentBanner, legalFooter
+    - structural: calendarGrid  (month nav + the JS-filled day grid)
+
+  The embed widget (embed.js) is deliberately NOT included: it's a vanilla-JS web
+  component on customers' own sites (own analytics + consent), and it builds its
+  calendar DOM in JS rather than from these Go templates.
+
+  Pages using the chrome partials must expose: GTMContainerID, GA4MeasurementID,
+  PrivacyURL, TermsURL. calendarGrid needs no data (the grid is filled by
+  booking-logic.js at runtime).
+*/}}
+
+{{define "businessHeader"}}
+{{if or .LogoURL .BusinessName}}
+<header style="text-align:center;padding:24px 16px 4px;max-width:100%;box-sizing:border-box;">
+  {{if .LogoURL}}<img src="{{.LogoURL}}" alt="{{if .BusinessName}}{{.BusinessName}}{{else}}Business logo{{end}}" style="height:{{.LogoHeight}}px;width:auto;max-width:100%;opacity:{{.LogoOpacity}};display:inline-block;border:0;">{{else}}<span style="font-size:.9375rem;font-weight:600;color:#111827;">{{.BusinessName}}</span>{{end}}
+</header>
+{{end}}
+{{end}}
+
+{{define "trackingHead"}}{{if or .GTMContainerID .GA4MeasurementID}}
+<!-- Analytics (GA4/GTM) is CONSENT-GATED: the Google scripts load only after the visitor accepts
+     analytics cookies via the banner near </body>. Nothing external loads, and no analytics
+     cookies are set, before then. -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){ dataLayer.push(arguments); }
+  window.__CALNODE_GA4 = "{{.GA4MeasurementID}}";
+  window.__CALNODE_TRACK = { gtm: "{{.GTMContainerID}}", ga4: "{{.GA4MeasurementID}}", loaded: false };
+  // GA4 conversion — only fires once tracking has been consented to and loaded.
+  window.ga4Convert = function (isPaid, value, currency, txnId) {
+    if (!window.__CALNODE_GA4 || !window.__CALNODE_TRACK.loaded) return;
+    gtag('event', isPaid ? 'purchase' : 'generate_lead', {
+      transaction_id: txnId || '',
+      value: value || 0,
+      currency: (currency || 'USD').toUpperCase()
+    });
+  };
+  // Injects the real GA4/GTM scripts. Called only on consent (banner Accept, or a stored prior
+  // Accept). Idempotent.
+  window.__calnodeLoadTracking = function () {
+    var t = window.__CALNODE_TRACK; if (!t || t.loaded) return; t.loaded = true;
+    if (t.gtm) { (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer',t.gtm); }
+    if (t.ga4) { var s=document.createElement('script'); s.async=true; s.src='https://www.googletagmanager.com/gtag/js?id='+t.ga4; document.head.appendChild(s); gtag('js', new Date()); gtag('config', t.ga4); }
+  };
+</script>
+{{end}}{{end}}
+
+{{define "consentBanner"}}{{if or .GTMContainerID .GA4MeasurementID}}
+<div id="cookie-banner" class="cookie-banner" hidden role="dialog" aria-label="{{call .T "cookie_consent_aria"}}">
+  {{/* SAFE (generic.html-templates.security.var-in-href): .PrivacyURL is server-validated to
+       require an absolute http(s) scheme before it's ever stored (validatedLegalURL in
+       branding_settings.go) — a javascript: URI is rejected at write time, never at render time. */}}
+  <p class="cookie-text">{{call .T "cookie_text"}}{{if .PrivacyURL}} <a href="{{.PrivacyURL}}" target="_blank" rel="noopener noreferrer">{{call .T "privacy_policy"}}</a>.{{end}}</p>  <!-- nosemgrep: generic.html-templates.security.var-in-href.var-in-href -->
+  <div class="cookie-actions">
+    <button id="cookie-decline" type="button" class="cookie-btn">{{call .T "decline"}}</button>
+    <button id="cookie-accept" type="button" class="cookie-btn cookie-btn-primary">{{call .T "accept"}}</button>
+  </div>
+</div>
+<script>
+(function () {
+  var T = window.__CALNODE_TRACK;
+  if (!T || (!T.gtm && !T.ga4)) return;
+  var NAME = 'calnode_consent', VERSION = 1;
+  function read() {
+    var m = document.cookie.match(/(?:^|;\s*)calnode_consent=([^;]+)/);
+    if (!m) return null; try { return JSON.parse(decodeURIComponent(m[1])); } catch (e) { return null; }
+  }
+  function write(yes) {
+    var v = encodeURIComponent(JSON.stringify({ a: yes ? 1 : 0, v: VERSION, t: Date.now() }));
+    var exp = new Date(Date.now() + 1000 * 60 * 60 * 24 * 180).toUTCString();
+    document.cookie = NAME + '=' + v + '; expires=' + exp + '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+  }
+  function clearGA() {
+    document.cookie.split(';').forEach(function (c) {
+      var n = c.split('=')[0].trim();
+      if (/^_ga|^_gid|^_gat/.test(n)) {
+        document.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+        document.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.' + location.hostname;
+      }
+    });
+  }
+  var banner = document.getElementById('cookie-banner');
+  window.__calnodeOpenConsent = function () { if (banner) banner.hidden = false; };
+  function hide() { if (banner) banner.hidden = true; }
+  var ok = document.getElementById('cookie-accept'), no = document.getElementById('cookie-decline');
+  if (ok) ok.onclick = function () { write(true); hide(); if (window.__calnodeLoadTracking) window.__calnodeLoadTracking(); };
+  if (no) no.onclick = function () { write(false); hide(); clearGA(); };
+  var c = read();
+  if (c && c.v === VERSION) {
+    if (c.a && window.__calnodeLoadTracking) window.__calnodeLoadTracking();
+  } else {
+    window.__calnodeOpenConsent();
+  }
+}());
+</script>
+{{end}}{{end}}
+
+{{/* SAFE (generic.html-templates.security.var-in-href, both links below): .PrivacyURL/.TermsURL
+     are server-validated to require an absolute http(s) scheme before storage (validatedLegalURL
+     in branding_settings.go) — a javascript: URI is rejected at write time, never at render time. */}}
+{{define "legalFooter"}}<footer class="powered-by">
+  {{if .PrivacyURL}}<a href="{{.PrivacyURL}}" target="_blank" rel="noopener noreferrer">{{call .T "privacy"}}</a>{{end}}  <!-- nosemgrep: generic.html-templates.security.var-in-href.var-in-href -->
+  {{if .TermsURL}}<a href="{{.TermsURL}}" target="_blank" rel="noopener noreferrer">{{call .T "terms"}}</a>{{end}}  <!-- nosemgrep: generic.html-templates.security.var-in-href.var-in-href -->
+  {{if or .GTMContainerID .GA4MeasurementID}}<button type="button" class="cookie-link" onclick="window.__calnodeOpenConsent && window.__calnodeOpenConsent()">{{call .T "cookie_settings"}}</button>{{end}}
+  {{/* Language switcher — only shown once a second language actually exists. Setting
+       ?lang= reloads the page; the server persists the choice to a cookie (see
+       resolveLocale/persistLangOverride in internal/handler/i18n.go) so it sticks on
+       later visits without the query param. Each option is labelled in ITS OWN
+       language (never the current UI language) — standard language-switcher practice.
+       The change handler is a real <script>, NOT an inline onchange="" attribute:
+       inline HTML event-handler attributes execute inside an implicit
+       `with (document) { with (form) { ... } }` scope, and `document.URL` is a real
+       built-in property (the page URL as a *string*) that shadows the global `URL`
+       constructor there — `new URL(...)` silently threw "URL is not a constructor"
+       and the switcher did nothing. A normal <script> has no such scope chain. */}}
+  {{if gt (len (supportedLocales)) 1}}
+  <select id="lang-select" class="lang-select" aria-label="{{call .T "language_switcher_aria"}}">
+    {{range supportedLocales}}<option value="{{.Code}}"{{if eq .Code $.Locale}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  <script>
+  document.getElementById('lang-select').addEventListener('change', function () {
+    var u = new URL(location.href);
+    u.searchParams.set('lang', this.value);
+    location.href = u.toString();
+  });
+  </script>
+  {{end}}
+  <a href="https://calnode.com" target="_blank" rel="noopener noreferrer">Calnode</a>
+</footer>{{end}}
+
+{{define "demoNoindex"}}{{if .DemoMode}}<meta name="robots" content="noindex,nofollow">{{end}}{{end}}
+
+{{define "demoBanner"}}{{if .DemoMode}}<div class="demo-banner"><strong>{{call .T "demo_public_label"}}</strong> — {{call .T "demo_public_text"}} <a href="https://github.com/Calnode/calnode" target="_blank" rel="noopener noreferrer">{{call .T "demo_view_source"}}</a></div>{{end}}{{end}}
+
+{{/* Month nav + the day grid. The grid (#cal) is empty here and filled by
+     booking-logic.js. Each page wraps this in its own <section> (book shows it
+     inline + a timezone picker; manage starts it hidden + adds a Back button). */}}
+{{define "calendarGrid"}}<div class="cal-nav">
+      <span id="month-label" class="month-label" aria-live="polite"></span>
+      <button id="prev-btn" aria-label="{{call .T "prev_month_aria"}}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <button id="next-btn" aria-label="{{call .T "next_month_aria"}}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
+    <div id="cal" class="cal-grid" role="grid"></div>{{end}}
+
+{{/* Event meta line (duration · location · price) for the info panel. Location and
+     price are omitted when their label is empty, so a page that doesn't set them
+     (e.g. manage has no price) simply doesn't render that row. The host header,
+     description, and assistant button stay page-specific — those genuinely differ
+     between the booking and manage surfaces. */}}
+{{define "eventMeta"}}<ul class="meta">
+      <li>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        {{.DurationLabel}}
+      </li>
+      {{if .LocationLabel}}<li>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        {{.LocationLabel}}
+      </li>{{end}}
+      {{if .PriceLabel}}<li>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+        {{.PriceLabel}}
+      </li>{{end}}
+    </ul>{{end}}

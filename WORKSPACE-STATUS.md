@@ -6,6 +6,12 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (muộn — chốt môi trường test):** D9 = **Instabox** (dev box Linux
+qua SSH, `/data/home`); bước verify đầu Phase 2 là `docker run hello-world` trong
+box, fail thì fallback VPS Linux. Token SSH không qua chat/repo. Repo public
+`quangdigiaz/agycal` đã push commit `a96a7fb`. Còn mở: D10 các mục trống trong
+`docs/SETUP-INFO.md` (không chặn). **Sẵn sàng Phase 2 — import Calnode.**
+
 **2026-11-30 (tối — mở repo public):** anh Quang chốt repo GitHub
 **`quangdigiaz/agycal` PUBLIC, Apache-2.0** (D6 — `LICENSE` đổi MIT → Apache-2.0);
 fork Calnode bằng **clone giữ lịch sử, giữ upstream để pull update** (D7); thứ tự:

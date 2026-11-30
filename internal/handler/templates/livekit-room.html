@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Video meeting — Calnode</title>
+  <style>
+    :root { --bg:#0b0d12; --panel:#151921; --panel2:#1d222c; --line:#2a313d; --text:#e7eaf0; --muted:#9aa3b2; --accent:#6366f1; --danger:#ef4444; --good:#22c55e; }
+    * { box-sizing:border-box; }
+    html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+      font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
+    #lk-app { height:100dvh; display:flex; flex-direction:column; }
+    button { font:inherit; cursor:pointer; border:0; border-radius:10px; }
+    .hidden { display:none !important; }
+    .brand-logo { display:block; max-height:42px; max-width:200px; margin:0 auto 18px; object-fit:contain; }
+
+    /* Prejoin */
+    #lk-prejoin { margin:auto; width:100%; max-width:520px; padding:24px; }
+    #lk-prejoin h1 { font-size:1.25rem; font-weight:600; margin:0 0 4px; }
+    #lk-prejoin p.sub { color:var(--muted); margin:0 0 20px; font-size:.9rem; }
+    .preview-wrap { position:relative; aspect-ratio:16/9; background:#000; border-radius:14px; overflow:hidden; border:1px solid var(--line); }
+    .preview-wrap video { width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+    .preview-off { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:.9rem; }
+    .row { display:flex; gap:10px; margin-top:14px; }
+    .row > * { flex:1; min-width:0; }
+    label { display:block; font-size:.78rem; color:var(--muted); margin:0 0 4px; }
+    input[type=text], select { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line);
+      border-radius:10px; padding:10px 12px; font-size:.95rem; transition:border-color .12s, box-shadow .12s; }
+    input[type=text]:hover, select:hover { border-color:#3a4250; }
+    input[type=text]:focus, select:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(99,102,241,.25); }
+    select { -webkit-appearance:none; appearance:none; padding-right:38px; cursor:pointer;
+      background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+      background-repeat:no-repeat; background-position:right 12px center; }
+    select option { background:var(--panel2); color:var(--text); }
+    .toggles { display:flex; gap:10px; margin-top:14px; }
+    .toggle { flex:1; background:var(--panel); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:8px; font-size:.9rem; }
+    .toggle.off { color:var(--muted); background:var(--panel2); }
+    .join-btn { width:100%; margin-top:18px; background:var(--accent); color:#fff; padding:13px; font-size:1rem; font-weight:600; }
+    .join-btn:disabled { opacity:.6; cursor:default; }
+
+    /* Room */
+    #lk-room { flex:1; display:flex; flex-direction:column; min-height:0; }
+    #lk-grid { flex:1; display:grid; gap:10px; padding:12px; min-height:0;
+      grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); align-content:center; }
+    .tile { position:relative; background:var(--panel); border-radius:14px; overflow:hidden; aspect-ratio:16/9;
+      border:2px solid transparent; min-height:0; }
+    .tile.speaking { border-color:var(--good); }
+    .tile video { width:100%; height:100%; object-fit:cover; background:#000; }
+    .tile.local video { transform:scaleX(-1); }
+    /* Don't mirror a screen share (text would read backwards) — only the selfie camera. */
+    .tile.local.screen video { transform:none; }
+    .tile .camoff { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
+    .tile .avatar { width:64px; height:64px; border-radius:50%; background:var(--accent); color:#fff;
+      display:flex; align-items:center; justify-content:center; font-size:1.5rem; font-weight:600; }
+    .tile .label { position:absolute; left:8px; bottom:8px; background:rgba(0,0,0,.55); color:#fff;
+      font-size:.78rem; padding:3px 8px; border-radius:7px; display:flex; align-items:center; gap:6px; max-width:80%; }
+    .tile .label .mic-off { color:var(--danger); }
+    .tile .label .host-badge { background:var(--accent); color:#fff; padding:0 5px; border-radius:4px; font-size:.66rem; font-weight:700; }
+    .label .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+    /* Control bar */
+    #lk-bar { display:flex; align-items:center; justify-content:center; gap:12px; padding:14px; background:var(--panel);
+      border-top:1px solid var(--line); }
+    .ctrl { width:52px; height:52px; border-radius:14px; background:var(--panel2); color:var(--text);
+      display:flex; align-items:center; justify-content:center; }
+    .ctrl.off { background:#3a2330; color:var(--danger); }
+    .ctrl.active { background:var(--accent); color:#fff; }
+    .ctrl.leave { background:var(--danger); color:#fff; width:auto; padding:0 20px; gap:8px; font-weight:600; }
+    .ctrl svg { width:22px; height:22px; }
+
+    /* Status / error / left screens */
+    .center-msg { margin:auto; text-align:center; padding:24px; max-width:420px; }
+    .center-msg h1 { font-size:1.2rem; margin:0 0 8px; }
+    .center-msg p { color:var(--muted); margin:0 0 18px; }
+    .center-msg button { background:var(--accent); color:#fff; padding:12px 22px; font-weight:600; }
+    #lk-status { position:fixed; top:12px; left:50%; transform:translateX(-50%); background:var(--panel2);
+      border:1px solid var(--line); color:var(--muted); padding:7px 14px; border-radius:999px; font-size:.82rem; }
+
+    /* Media area + speaker (stage + filmstrip) layout */
+    #lk-main { flex:1; display:flex; min-height:0; min-width:0; }
+    #lk-media { flex:1; display:flex; flex-direction:column; min-height:0; min-width:0; }
+    #lk-stage { flex:1; display:flex; padding:6px 12px 12px; min-height:0; }
+    #lk-stage .tile { width:100%; height:100%; aspect-ratio:auto; }
+    #lk-strip { display:flex; gap:10px; padding:12px 12px 6px; overflow-x:auto; flex:0 0 auto; }
+    #lk-strip .tile { flex:0 0 200px; aspect-ratio:16/9; }
+    .tile { cursor:pointer; }
+    .ctrl { position:relative; }
+    .ctrl .badge { position:absolute; top:-2px; right:-2px; width:11px; height:11px; border-radius:50%;
+      background:var(--danger); border:2px solid var(--panel); }
+    .ctrl .badge.hidden { display:none; }
+
+    /* Ephemeral chat panel */
+    #lk-chat { width:320px; max-width:80vw; flex:0 0 auto; border-left:1px solid var(--line);
+      background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+    #lk-chat.hidden { display:none; }
+    .chat-head { padding:12px 14px; border-bottom:1px solid var(--line); font-weight:600;
+      display:flex; align-items:center; justify-content:space-between; }
+    .chat-head button { background:none; border:0; color:var(--muted); font-size:1.3rem; line-height:1; cursor:pointer; }
+    #lk-chat-msgs { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+    #lk-chat-empty { margin:auto; color:var(--muted); font-size:.85rem; text-align:center; padding:0 16px; }
+    .msg { max-width:85%; padding:6px 10px; border-radius:11px; background:var(--panel2); font-size:.86rem; overflow-wrap:anywhere; }
+    .msg.me { align-self:flex-end; background:var(--accent); color:#fff; }
+    .msg .who { font-size:.68rem; color:var(--muted); margin-bottom:1px; }
+    .msg.me .who { color:rgba(255,255,255,.85); }
+    #lk-chat-form { display:flex; gap:8px; padding:10px; border-top:1px solid var(--line); }
+    #lk-chat-input { flex:1; min-width:0; background:var(--panel2); border:1px solid var(--line); color:var(--text);
+      border-radius:9px; padding:9px 11px; font:inherit; }
+    #lk-chat-send { background:var(--accent); color:#fff; padding:0 14px; border-radius:9px; }
+
+    /* Host leave modal */
+    .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center;
+      justify-content:center; z-index:50; padding:20px; }
+    .modal { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:22px; width:100%; max-width:380px; }
+    .modal h2 { margin:0 0 16px; font-size:1.1rem; }
+    .modal-btn { display:block; width:100%; padding:12px; border-radius:10px; margin-top:10px; font-weight:600;
+      background:var(--panel2); color:var(--text); }
+    .modal-btn.danger { background:var(--danger); color:#fff; }
+    .modal-btn.ghost { background:transparent; color:var(--muted); font-weight:500; }
+    #lk-reassign-wrap { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+    #lk-reassign-wrap label { display:block; font-size:.82rem; color:var(--muted); margin-bottom:6px; }
+    #lk-reassign-sel { margin-bottom:4px; }
+
+    /* Recording indicator (shown to everyone) + record button active state */
+    .rec-banner { position:fixed; top:12px; left:50%; transform:translateX(-50%); background:var(--danger);
+      color:#fff; padding:6px 14px; border-radius:999px; font-size:.82rem; font-weight:600; z-index:40;
+      display:flex; align-items:center; gap:7px; }
+    .rec-dot { width:9px; height:9px; border-radius:50%; background:#fff; animation:recpulse 1.4s infinite; }
+    @keyframes recpulse { 0%,100% { opacity:1; } 50% { opacity:.3; } }
+    .ctrl.recording { background:var(--danger); color:#fff; }
+    /* Host-takeover notice (a demote with an explanation, not a silent control loss) */
+    .host-banner { background:#1f2937; }
+    .host-banner button { background:none; border:0; color:#fff; font-size:1rem; line-height:1; cursor:pointer; padding:0 0 0 4px; }
+    /* Prejoin host-link warning */
+    .hostlink-note { margin:12px 0 0; padding:10px 12px; border-radius:10px; font-size:.85rem;
+      background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.45); }
+
+    /* Host controls menu (gear popover above the bar) */
+    .hm-wrap { position:relative; display:inline-flex; }
+    .host-menu { position:absolute; bottom:calc(100% + 10px); right:0; min-width:230px; max-width:280px;
+      background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:6px;
+      display:flex; flex-direction:column; gap:1px; box-shadow:0 10px 34px rgba(0,0,0,.55); z-index:60; }
+    .host-menu.hidden { display:none; }
+    .hm-item, .hm-sub { display:block; width:100%; text-align:left; background:none; color:var(--text);
+      padding:10px 12px; border-radius:8px; font-size:.9rem; }
+    .hm-item:hover, .hm-sub:hover { background:var(--panel); }
+    .hm-item.hidden, .hm-section.hidden { display:none; }
+    .hm-section { border-top:1px solid var(--line); margin-top:4px; padding-top:5px; }
+    .hm-label { font-size:.68rem; color:var(--muted); padding:5px 12px 3px; text-transform:uppercase; letter-spacing:.05em; }
+    .hm-sub { padding-left:18px; color:var(--text); }
+    .hm-empty { font-size:.82rem; color:var(--muted); padding:8px 12px; }
+  </style>
+</head>
+<body>
+  <div id="lk-app">
+    <!-- Prejoin -->
+    <section id="lk-prejoin">
+      {{if .LogoURL}}<img class="brand-logo" src="{{.LogoURL}}" alt="{{.BusinessName}}">{{end}}
+      <h1>Ready to join?</h1>
+      <p class="sub">Check your camera and mic, then join the meeting.</p>
+      <div class="preview-wrap">
+        <video id="lk-preview" autoplay playsinline muted></video>
+        <div id="lk-preview-off" class="preview-off hidden">Camera off</div>
+      </div>
+      <div class="toggles">
+        <button id="lk-pre-cam" class="toggle">Camera on</button>
+        <button id="lk-pre-mic" class="toggle">Mic on</button>
+      </div>
+      <div class="row">
+        <div><label for="lk-cam">Camera</label><select id="lk-cam"></select></div>
+        <div><label for="lk-mic">Microphone</label><select id="lk-mic"></select></div>
+      </div>
+      <div style="margin-top:14px">
+        <label for="lk-name">Your name</label>
+        <input id="lk-name" type="text" maxlength="60" placeholder="Enter your name" autocomplete="name">
+      </div>
+      <p id="lk-hostlink-note" class="hostlink-note hidden">You're joining with the <strong>host link</strong> — keep it to yourself. Guests join with the link in their invite; anyone opening this one takes over as host.</p>
+      <button id="lk-join" class="join-btn">Join meeting</button>
+    </section>
+
+    <!-- Room -->
+    <section id="lk-room" class="hidden">
+      <div id="lk-main">
+        <div id="lk-media">
+          <div id="lk-strip" class="hidden"></div>
+          <div id="lk-stage" class="hidden"></div>
+          <div id="lk-grid"></div>
+        </div>
+        <aside id="lk-chat" class="hidden">
+          <div class="chat-head"><span>Chat</span><button id="lk-chat-close" aria-label="Close chat">&times;</button></div>
+          <div id="lk-chat-msgs"><p id="lk-chat-empty">Messages are visible only during this call — they're never stored and vanish when it ends.</p></div>
+          <form id="lk-chat-form" autocomplete="off">
+            <input id="lk-chat-input" type="text" maxlength="500" placeholder="Type a message…">
+            <button id="lk-chat-send" type="submit">Send</button>
+          </form>
+        </aside>
+      </div>
+      <div id="lk-bar">
+        <button id="lk-mic-btn" class="ctrl" title="Microphone" aria-label="Toggle microphone"></button>
+        <button id="lk-cam-btn" class="ctrl" title="Camera" aria-label="Toggle camera"></button>
+        <button id="lk-screen" class="ctrl" title="Share screen" aria-label="Share screen"></button>
+        <button id="lk-layout-btn" class="ctrl" title="Switch layout (grid / speaker)" aria-label="Switch layout"></button>
+        <button id="lk-chat-btn" class="ctrl" title="Chat" aria-label="Toggle chat"></button>
+        <span id="lk-host-menu-wrap" class="hm-wrap hidden">
+          <button id="lk-host-menu-btn" class="ctrl" title="Host controls" aria-label="Host controls"></button>
+          <div id="lk-host-menu" class="host-menu hidden">
+            <button id="lk-hm-share" class="hm-item"></button>
+            <div id="lk-hm-makehost" class="hm-section">
+              <div class="hm-label">Make someone host</div>
+              <div id="lk-hm-participants"></div>
+            </div>
+            <button id="lk-hm-reclaim" class="hm-item hm-section">Take host back</button>
+          </div>
+        </span>
+        <button id="lk-record-btn" class="ctrl hidden" title="Record meeting" aria-label="Record meeting"></button>
+        <button id="lk-leave" class="ctrl leave" title="Leave">Leave</button>
+      </div>
+    </section>
+
+    <!-- Left / error -->
+    <section id="lk-left" class="center-msg hidden">
+      {{if .LogoURL}}<img class="brand-logo" src="{{.LogoURL}}" alt="{{.BusinessName}}">{{end}}
+      <h1>You left the meeting</h1>
+      <p>You can rejoin if it's still in progress.</p>
+      <button onclick="location.reload()">Rejoin</button>
+    </section>
+    <section id="lk-error" class="center-msg hidden">
+      {{if .LogoURL}}<img class="brand-logo" src="{{.LogoURL}}" alt="{{.BusinessName}}">{{end}}
+      <h1>Can't join this meeting</h1>
+      <p id="lk-error-msg">This meeting link is invalid or has expired.</p>
+    </section>
+
+    <div id="lk-status" class="hidden"></div>
+    <div id="lk-rec-banner" class="rec-banner hidden"><span class="rec-dot"></span>Recording</div>
+    <div id="lk-host-banner" class="rec-banner host-banner hidden"><span id="lk-host-banner-msg"></span><button id="lk-host-banner-x" aria-label="Dismiss">&times;</button></div>
+
+    <!-- Recording consent — notice + consent-or-leave (shown to attendees when recording starts) -->
+    <div id="lk-consent-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <h2>This meeting is being recorded</h2>
+        <p style="margin:0 0 6px;color:var(--muted);font-size:.9rem;">By continuing you consent to being recorded. If you don't consent, you can leave the meeting.</p>
+        <button id="lk-consent-continue" class="modal-btn">Continue</button>
+        <button id="lk-consent-leave" class="modal-btn ghost">Leave</button>
+      </div>
+    </div>
+
+    <!-- Host-only leave modal -->
+    <div id="lk-leave-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <h2>Leave meeting?</h2>
+        <button id="lk-end-all" class="modal-btn danger">End meeting for everyone</button>
+        <div id="lk-reassign-wrap" class="hidden">
+          <label for="lk-reassign-sel">Or leave and pass host to</label>
+          <select id="lk-reassign-sel"></select>
+          <button id="lk-reassign-leave" class="modal-btn">Leave &amp; pass host</button>
+        </div>
+        <button id="lk-just-leave" class="modal-btn ghost">Just leave</button>
+        <button id="lk-leave-cancel" class="modal-btn ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/livekit-client.js?v={{.SDKVer}}"></script>
+  <script src="/assets/livekit-room.js?v={{.RoomVer}}"></script>
+</body>
+</html>
