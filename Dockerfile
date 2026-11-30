@@ -9,7 +9,7 @@
 # identical for every architecture. Without this pin a multi-arch build (buildx:
 # linux/amd64,linux/arm64) runs pnpm install and pnpm build a second time under QEMU
 # for arm64, which is slow and occasionally hangs for hours.
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216 AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS frontend-builder
 
 # Pin pnpm to the version in package.json's `packageManager` field (not @latest)
 # so CI builds are reproducible and match the committed lockfile.
