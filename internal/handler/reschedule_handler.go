@@ -103,6 +103,14 @@ func (h *Handler) RescheduleBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusConflict, "this event type has reached its booking limit for that period")
 		return
 	}
+	if errors.Is(err, booking.ErrBookingEnded) {
+		h.writeError(w, http.StatusConflict, "booking has already ended")
+		return
+	}
+	if errors.Is(err, booking.ErrApprovalState) {
+		h.writeError(w, http.StatusConflict, "booking approval state does not allow this action")
+		return
+	}
 	if errors.Is(err, booking.ErrAlreadyCancelled) {
 		h.writeError(w, http.StatusConflict, "this booking has been cancelled")
 		return

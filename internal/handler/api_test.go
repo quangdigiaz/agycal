@@ -515,13 +515,28 @@ func TestCreateAndListAvailabilityRule(t *testing.T) {
 // Slots
 // ---------------------------------------------------------------------------
 
+// futureStamp returns an RFC3339 timestamp n hours from now — fixture times must
+// stay in the future since lifecycle guards now reject ended bookings.
+func futureStamp(hours int) string {
+	return time.Now().UTC().Add(time.Duration(hours) * time.Hour).Format("2006-01-02T15:04:05Z")
+}
+
 func TestGetSlots_noRules_returnsEmpty(t *testing.T) {
 	h, key, _ := setupWorkspace(t)
-	slug, _ := seedEventTypeHTTP(t, h, key)
+	// No availability rules anywhere → no slots. seedEventTypeHTTP can't be used
+	// here: it seeds a wide-open global schedule that would produce slots.
+	slug := "test-meeting-" + uid.New()[:8]
+	etReq := authReq(http.MethodPost, "/v1/event-types",
+		fmt.Sprintf(`{"slug":%q,"name":"Test Meeting","duration_minutes":30}`, slug), key)
+	etRec := httptest.NewRecorder()
+	h.RequireAuth(h.CreateEventType)(etRec, etReq)
+	if etRec.Code != http.StatusCreated {
+		t.Fatalf("create event type: %d — %s", etRec.Code, etRec.Body.String())
+	}
 
 	// No availability rules set → no slots.
 	req := httptest.NewRequest(http.MethodGet,
-		"/v1/event-types/"+slug+"/slots?from=2026-06-15&to=2026-06-15&tz=UTC", nil)
+		"/v1/event-types/"+slug+"/slots?from="+nextMonday()+"&to="+nextMonday()+"&tz=UTC", nil)
 	req.SetPathValue("slug", slug)
 	rec := httptest.NewRecorder()
 	h.GetSlots(rec, req)
@@ -718,6 +733,13 @@ func TestGetBooking_public(t *testing.T) {
 	if b["id"] != bookingID {
 		t.Errorf("id = %v; want %s", b["id"], bookingID)
 	}
+	// Public read is a minimal view: guest_note, the join link, payment fields and
+	// host identity must not leak to whoever learns the booking UUID.
+	for _, field := range []string{"guest_note", "location_value", "host_id", "payment_status", "attendees"} {
+		if _, present := b[field]; present {
+			t.Errorf("public booking leaks %q: %v", field, b[field])
+		}
+	}
 }
 
 func TestCancelBooking(t *testing.T) {
@@ -725,7 +747,7 @@ func TestCancelBooking(t *testing.T) {
 	slug, _ := seedEventTypeHTTP(t, h, key)
 
 	// Create booking.
-	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":"2026-06-15T11:00:00Z","name":"Carol","email":"carol@example.com"}`, slug)
+	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":%q,"name":"Carol","email":"carol@example.com"}`, slug, futureStamp(48))
 	req := httptest.NewRequest(http.MethodPost, "/v1/bookings", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -761,7 +783,7 @@ func TestCancelBooking_attributesCallerName(t *testing.T) {
 
 	// Event type + availability owned by the member, so the booking is theirs.
 	slug, _ := seedEventTypeHTTP(t, h, memberKey)
-	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":"2026-06-15T11:00:00Z","name":"Carol","email":"carol@example.com"}`, slug)
+	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":%q,"name":"Carol","email":"carol@example.com"}`, slug, futureStamp(48))
 	req := httptest.NewRequest(http.MethodPost, "/v1/bookings", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -787,7 +809,7 @@ func TestCancelBooking_attributesAdminName(t *testing.T) {
 	h, key, _ := setupWorkspace(t)
 	slug, _ := seedEventTypeHTTP(t, h, key)
 
-	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":"2026-06-15T11:00:00Z","name":"Carol","email":"carol@example.com"}`, slug)
+	body := fmt.Sprintf(`{"event_type_slug":%q,"start_at":%q,"name":"Carol","email":"carol@example.com"}`, slug, futureStamp(48))
 	req := httptest.NewRequest(http.MethodPost, "/v1/bookings", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

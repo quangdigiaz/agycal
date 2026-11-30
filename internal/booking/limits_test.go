@@ -23,7 +23,7 @@ func limitParams(etID, hostID string, h, m int, l booking.FrequencyLimits) booki
 
 // at returns the params' start moved to a specific UTC date.
 func at(p booking.CreateParams, y time.Month, d, h, m int) booking.CreateParams {
-	p.StartAt = time.Date(2026, y, d, h, m, 0, 0, time.UTC)
+	p.StartAt = time.Date(slot(0, 0).Year(), y, d, h, m, 0, 0, time.UTC)
 	p.EndAt = p.StartAt.Add(30 * time.Minute)
 	return p
 }
@@ -223,7 +223,7 @@ func TestReschedule_RejectsFrequencyCap(t *testing.T) {
 		t.Fatalf("B create: %v", err)
 	}
 	// Moving A into day2 must hit the cap even though h1 is free that day.
-	day2 := time.Date(2026, time.June, 16, 10, 0, 0, 0, time.UTC)
+	day2 := time.Date(slot(0, 0).Year(), time.June, 16, 10, 0, 0, 0, time.UTC)
 	if _, err := svc.Reschedule(context.Background(), a.ID, day2, day2.Add(30*time.Minute)); err != booking.ErrFrequencyLimitReached {
 		t.Errorf("Reschedule into capped day: got %v; want ErrFrequencyLimitReached", err)
 	}

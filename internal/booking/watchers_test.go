@@ -161,6 +161,78 @@ func TestList_watcherSeesBookingsTheyDoNotHost(t *testing.T) {
 	}
 }
 
+func TestLifecycleGuards(t *testing.T) {
+	for _, action := range []string{"cancel", "cancelID", "cancelToken", "reschedule", "declined", "expired", "pendingClaim", "busyClaim", "watcherApproval"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := context.Background()
+			database := newTestDB(t)
+			svc := booking.New(database)
+			host, watcher := seedHost(t, database), seedHost(t, database)
+			etID := seedEventType(t, database, host)
+			watch(t, database, etID, watcher)
+			p := futureParams(etID, host)
+			b, err := svc.Create(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setState := func(state string) {
+				t.Helper()
+				if _, err := database.Exec(`UPDATE bookings SET approval_state = ? WHERE id = ?`, state, b.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var want error
+			switch action {
+			case "cancel", "cancelID", "cancelToken", "reschedule":
+				if _, err := database.Exec(`UPDATE bookings SET start_at = ?, end_at = ? WHERE id = ?`, time.Now().UTC().Add(-2*time.Hour).Format(time.RFC3339Nano), time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), b.ID); err != nil {
+					t.Fatal(err)
+				}
+				want = booking.ErrBookingEnded
+				switch action {
+				case "cancel":
+					err = svc.Cancel(ctx, host, b.ID, "test")
+				case "cancelID":
+					err = svc.CancelByID(ctx, b.ID, "test")
+				case "cancelToken":
+					var token string
+					token, err = svc.IssueManageToken(ctx, b.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = svc.CancelByToken(ctx, token, "test")
+				case "reschedule":
+					_, err = svc.Reschedule(ctx, b.ID, p.StartAt.Add(time.Hour), p.EndAt.Add(time.Hour))
+				}
+			case "declined", "expired":
+				setState(action)
+				_, err = svc.Reschedule(ctx, b.ID, p.StartAt.Add(time.Hour), p.EndAt.Add(time.Hour))
+				want = booking.ErrApprovalState
+			case "pendingClaim":
+				setState(booking.ApprovalPending)
+				err = svc.Claim(ctx, watcher, b.ID)
+				want = booking.ErrApprovalState
+			case "busyClaim":
+				otherET := seedEventType(t, database, watcher)
+				if _, err := svc.Create(ctx, futureParams(otherET, watcher)); err != nil {
+					t.Fatal(err)
+				}
+				err = svc.Claim(ctx, watcher, b.ID)
+				want = booking.ErrDoubleBooked
+			case "watcherApproval":
+				if err := svc.Claim(ctx, watcher, b.ID); err != nil {
+					t.Fatal(err)
+				}
+				setState(booking.ApprovalPending)
+				err = svc.SetApproval(ctx, watcher, b.ID, booking.ApprovalApproved)
+				want = booking.ErrNotFound
+			}
+			if err != want {
+				t.Fatalf("got %v; want %v", err, want)
+			}
+		})
+	}
+}
+
 func TestClaim_RejectsEndedBooking(t *testing.T) {
 	database := newTestDB(t)
 	svc := booking.New(database)
@@ -168,8 +240,10 @@ func TestClaim_RejectsEndedBooking(t *testing.T) {
 	etID := seedEventType(t, database, host)
 	watch(t, database, etID, watcher)
 
-	// slot() is in the past — the booking has already ended.
-	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	p := futureParams(etID, host)
+	p.StartAt = time.Now().UTC().Add(-2 * time.Hour)
+	p.EndAt = p.StartAt.Add(30 * time.Minute)
+	b, err := svc.Create(context.Background(), p)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}

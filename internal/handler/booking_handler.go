@@ -1692,7 +1692,6 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	}
 }
 
-// GetBooking handles GET /v1/bookings/{id} (public — accessible with just the booking ID).
 // enqueueBookingEvent queues a booking lifecycle webhook (booking.pending /
 // booking.approved / booking.declined / booking.expired). Failures are logged,
 // never fatal — the durable job store keeps the delivery retryable.
@@ -1881,6 +1880,10 @@ func (h *Handler) ClaimBooking(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, http.StatusConflict, "booking is cancelled")
 		case errors.Is(err, booking.ErrBookingEnded):
 			h.writeError(w, http.StatusConflict, "booking has already ended")
+		case errors.Is(err, booking.ErrApprovalState):
+			h.writeError(w, http.StatusConflict, "booking approval state does not allow this action")
+		case errors.Is(err, booking.ErrDoubleBooked):
+			h.writeError(w, http.StatusConflict, "that time slot is no longer available")
 		case errors.Is(err, booking.ErrHostAlreadyAssigned):
 			h.writeError(w, http.StatusConflict, "you already host this booking")
 		default:
@@ -1904,6 +1907,10 @@ func (h *Handler) writeApprovalError(w http.ResponseWriter, r *http.Request, err
 	switch {
 	case errors.Is(err, booking.ErrNotFound):
 		h.writeError(w, http.StatusNotFound, "booking not found")
+	case errors.Is(err, booking.ErrBookingEnded):
+		h.writeError(w, http.StatusConflict, "booking has already ended")
+	case errors.Is(err, booking.ErrApprovalState):
+		h.writeError(w, http.StatusConflict, "booking approval state does not allow this action")
 	case errors.Is(err, booking.ErrNotPending):
 		h.writeError(w, http.StatusConflict, "booking is not awaiting approval")
 	case errors.Is(err, booking.ErrAlreadyCancelled):
@@ -1981,6 +1988,25 @@ func (h *Handler) UpdateBookingNote(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]string{"host_note": note})
 }
 
+// publicBookingJSON is the deliberately minimal shape served to unauthenticated
+// callers of GET /v1/bookings/{id}: the booking id is a bearer identifier, not a
+// capability — guest_note, the meeting join link (location_value), payment
+// details, attendee/host identity and cancellation internals stay behind auth.
+type publicBookingJSON struct {
+	ID            string `json:"id"`
+	EventTypeID   string `json:"event_type_id"`
+	StartAt       string `json:"start_at"`
+	EndAt         string `json:"end_at"`
+	Status        string `json:"status"`
+	LocationType  string `json:"location_type"`
+	ApprovalState string `json:"approval_state,omitempty"`
+	// InviteDelivery is harmless delivery-mode metadata (how the invite reaches
+	// the booker) — kept public because status-polling clients rely on it.
+	InviteDelivery string `json:"invite_delivery"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// GetBooking handles GET /v1/bookings/{id}: public, unauthenticated, minimal view.
 func (h *Handler) GetBooking(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	b, err := h.bookingSvc.Get(r.Context(), id)
@@ -1993,13 +2019,21 @@ func (h *Handler) GetBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	j := toBookingJSON(b)
-	if err := h.scanPairs(r.Context(), bookingResourceNamesQuery, []any{b.ID}, func(_, val string) {
-		j.ResourceNames = append(j.ResourceNames, val)
-	}); err != nil {
-		h.logger.ErrorContext(r.Context(), "get booking: resource names", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
+	j := publicBookingJSON{
+		ID:           b.ID,
+		EventTypeID:  b.EventTypeID,
+		StartAt:      b.StartAt.UTC().Format(time.RFC3339),
+		EndAt:        b.EndAt.UTC().Format(time.RFC3339),
+		Status:       b.Status,
+		LocationType: b.LocationType,
+		CreatedAt:    b.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if b.ApprovalState != "" && b.ApprovalState != booking.ApprovalNone {
+		j.ApprovalState = b.ApprovalState
+	}
+	j.InviteDelivery = b.InviteDelivery
+	if j.InviteDelivery == "" {
+		j.InviteDelivery = booking.InviteByCalendar
 	}
 	h.writeJSON(w, http.StatusOK, j)
 }
@@ -2328,6 +2362,8 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, booking.ErrNotFound):
 			h.writeError(w, http.StatusNotFound, "booking not found")
+		case errors.Is(err, booking.ErrBookingEnded):
+			h.writeError(w, http.StatusConflict, "booking has already ended")
 		case errors.Is(err, booking.ErrAlreadyCancelled):
 			h.writeError(w, http.StatusConflict, "booking already cancelled")
 		default:

@@ -50,9 +50,13 @@ func seedEventType(t *testing.T, database *sql.DB, userID string) string {
 	return id
 }
 
-// slot returns a UTC time on 2026-06-15 at the given hour and minute.
+// slot returns a future June 15 Monday, preserving the frequency tests' week boundaries.
 func slot(h, m int) time.Time {
-	return time.Date(2026, 6, 15, h, m, 0, 0, time.UTC)
+	year := time.Now().UTC().Year() + 1
+	for time.Date(year, 6, 15, 0, 0, 0, 0, time.UTC).Weekday() != time.Monday {
+		year++
+	}
+	return time.Date(year, 6, 15, h, m, 0, 0, time.UTC)
 }
 
 func TestCreate_success(t *testing.T) {

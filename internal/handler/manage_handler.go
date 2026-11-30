@@ -200,6 +200,7 @@ func (h *Handler) renderManage(w http.ResponseWriter, r *http.Request, data mana
 
 	h.persistLangOverride(w, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store") // token-bound personal data; mirrors the livekit room page
 	w.Header().Set("Content-Security-Policy", publicCSP(track))
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -269,6 +270,14 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, booking.ErrFrequencyLimitReached) {
 		h.writeError(w, http.StatusConflict, "this event type has reached its booking limit for that period")
+		return
+	}
+	if errors.Is(err, booking.ErrBookingEnded) {
+		h.writeError(w, http.StatusConflict, "booking has already ended")
+		return
+	}
+	if errors.Is(err, booking.ErrApprovalState) {
+		h.writeError(w, http.StatusConflict, "booking approval state does not allow this action")
 		return
 	}
 	if errors.Is(err, booking.ErrAlreadyCancelled) {
@@ -385,6 +394,14 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 	b, err := h.bookingSvc.CancelByToken(r.Context(), token, req.Reason)
 	if errors.Is(err, booking.ErrTokenNotFound) {
 		h.writeError(w, http.StatusNotFound, "manage link not found or expired")
+		return
+	}
+	if errors.Is(err, booking.ErrBookingEnded) {
+		h.writeError(w, http.StatusConflict, "booking has already ended")
+		return
+	}
+	if errors.Is(err, booking.ErrApprovalState) {
+		h.writeError(w, http.StatusConflict, "booking approval state does not allow this action")
 		return
 	}
 	if errors.Is(err, booking.ErrAlreadyCancelled) {

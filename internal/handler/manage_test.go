@@ -130,7 +130,7 @@ func TestManagePage_validToken(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	req := httptest.NewRequest(http.MethodGet, "/manage/"+tok, nil)
@@ -165,7 +165,7 @@ func TestManagePage_cancelledBooking(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 
 	// Cancel the booking directly via the booking service.
 	svc := booking.New(database)
@@ -200,10 +200,11 @@ func TestRescheduleByToken_success(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
-	body := `{"start_at":"2026-06-20T10:00:00Z"}`
+	wantStart := futureStamp(49)
+	body := fmt.Sprintf(`{"start_at":%q}`, wantStart)
 	req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/reschedule", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.SetPathValue("token", tok)
@@ -220,8 +221,8 @@ func TestRescheduleByToken_success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if !strings.HasPrefix(resp.StartAt, "2026-06-20T10:00:00") {
-		t.Errorf("start_at = %q; want 2026-06-20T10:00:00...", resp.StartAt)
+	if !strings.HasPrefix(resp.StartAt, wantStart[:len(wantStart)-1]) {
+		t.Errorf("start_at = %q; want %q...", resp.StartAt, wantStart)
 	}
 	if resp.Status != "confirmed" {
 		t.Errorf("status = %q; want confirmed", resp.Status)
@@ -247,7 +248,7 @@ func TestRescheduleByToken_missingStartAt(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/reschedule", strings.NewReader(`{}`))
@@ -265,7 +266,7 @@ func TestRescheduleByToken_invalidStartAtFormat(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	body := `{"start_at":"not-a-date"}`
@@ -288,7 +289,7 @@ func TestRescheduleByToken_pastDate(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	body := `{"start_at":"2020-01-01T09:00:00Z"}`
@@ -310,7 +311,7 @@ func TestRescheduleByToken_beyondMaxFutureDays(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	body := `{"start_at":"2028-01-01T09:00:00Z"}`
@@ -330,13 +331,13 @@ func TestRescheduleByToken_conflict(t *testing.T) {
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
 	// Create booking A and booking B at different times.
-	bookingAID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
-	createBookingViaHTTP(t, h, slug, "2026-06-20T11:00:00Z") // B occupies 11:00-11:30
+	bookingAID := createBookingViaHTTP(t, h, slug, futureStamp(48))
+	createBookingViaHTTP(t, h, slug, futureStamp(50)) // B occupies a later slot
 
 	tok := issueTestToken(t, database, bookingAID)
 
-	// Try to reschedule A to 11:00 — conflict with B.
-	body := `{"start_at":"2026-06-20T11:00:00Z"}`
+	// Try to reschedule A onto B's slot — conflict.
+	body := fmt.Sprintf(`{"start_at":%q}`, futureStamp(50))
 	req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/reschedule", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.SetPathValue("token", tok)
@@ -356,7 +357,7 @@ func TestCancelByToken_success(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	body := `{"reason":"changed plans"}`
@@ -388,7 +389,7 @@ func TestCancelByToken_noReason(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/cancel", strings.NewReader(`{}`))
@@ -427,7 +428,7 @@ func TestCancelByToken_alreadyCancelled(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+	bookingID := createBookingViaHTTP(t, h, slug, futureStamp(48))
 	tok := issueTestToken(t, database, bookingID)
 
 	// First cancel.

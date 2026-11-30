@@ -300,6 +300,16 @@ func (s *Service) clearNeedsSync(ctx context.Context, bookingID string) {
 // if the booking does not exist or belongs to a different host, and
 // ErrAlreadyCancelled if it is already in that state.
 func (s *Service) Cancel(ctx context.Context, hostID, id, reason string) error {
+	b, err := scanBooking(s.db.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ? AND host_id = ?`, id, hostID))
+	if err != nil {
+		return err
+	}
+	if b.Status == "cancelled" {
+		return ErrAlreadyCancelled
+	}
+	if !b.EndAt.After(time.Now().UTC()) {
+		return ErrBookingEnded
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE bookings
@@ -332,6 +342,16 @@ func (s *Service) Cancel(ctx context.Context, hostID, id, reason string) error {
 // resolving a departing member's meetings during archiving. Ownership is
 // enforced by the caller (admin check in the handler), not here.
 func (s *Service) CancelByID(ctx context.Context, id, reason string) error {
+	b, err := scanBooking(s.db.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	if b.Status == "cancelled" {
+		return ErrAlreadyCancelled
+	}
+	if !b.EndAt.After(time.Now().UTC()) {
+		return ErrBookingEnded
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE bookings
@@ -558,6 +578,13 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 		return nil, ErrAlreadyCancelled
 	}
 
+	if !b.EndAt.After(time.Now().UTC()) {
+		return nil, ErrBookingEnded
+	}
+	if b.ApprovalState == ApprovalDeclined || b.ApprovalState == ApprovalExpired {
+		return nil, ErrApprovalState
+	}
+
 	// Every host on this booking keeps their seat through a reschedule, so each
 	// must be free at the new time — not just the primary.
 	hostIDs, err := bookingHostIDs(ctx, tx, bookingID, b.HostID)
@@ -700,6 +727,9 @@ func (s *Service) CancelByToken(ctx context.Context, rawToken, reason string) (*
 	if b.Status == "cancelled" {
 		return nil, ErrAlreadyCancelled
 	}
+	if !b.EndAt.After(time.Now().UTC()) {
+		return nil, ErrBookingEnded
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ?
@@ -815,8 +845,8 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 	if hostID != "" {
 		var seated int
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM booking_hosts
-			WHERE booking_id = ? AND user_id = ?`, id, hostID).Scan(&seated); err != nil {
+			SELECT EXISTS (SELECT 1 FROM event_type_hosts WHERE event_type_id = ? AND user_id = ?)
+			       OR ? = ?`, b.EventTypeID, hostID, b.HostID, hostID).Scan(&seated); err != nil {
 			return fmt.Errorf("booking: approval host check: %w", err)
 		}
 		if seated == 0 {
@@ -854,10 +884,10 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 		}
 	}
 
-	hostScope := ` AND EXISTS (
-		SELECT 1 FROM booking_hosts bh
-		WHERE bh.booking_id = bookings.id AND bh.user_id = ?)`
-	args := []any{state, now, id, hostID}
+	hostScope := ` AND (host_id = ? OR EXISTS (
+		SELECT 1 FROM event_type_hosts eth
+		WHERE eth.event_type_id = bookings.event_type_id AND eth.user_id = ?))`
+	args := []any{state, now, id, hostID, hostID}
 	if hostID == "" {
 		hostScope = ""
 		args = args[:3]
@@ -878,22 +908,27 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 
 // Claim lets a watcher of the booking's event type take a seat on the booking
 // (migration 00078): they are inserted into booking_hosts as a non-primary
-// host. Watching is the only gate — the caller must appear in
-// event_type_watchers for this booking's event type, and the booking must not
-// be cancelled. Claiming a booking the caller already hosts returns
+// host. The caller must watch the event type and be free during the booking;
+// the booking must be upcoming, not cancelled, and approved (or not require approval).
+// Claiming a booking the caller already hosts returns
 // ErrHostAlreadyAssigned; the UNIQUE(booking_id, user_id) constraint is the
 // backstop if two claims race.
 func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
-	var etID, status, endStr string
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("booking: claim begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var etID, status, startStr, endStr, approvalState string
 	var watching, alreadyHost int
-	err := s.db.QueryRowContext(ctx, `
-		SELECT b.event_type_id, b.status, b.end_at,
+	err = tx.QueryRowContext(ctx, `
+		SELECT b.event_type_id, b.status, b.start_at, b.end_at, b.approval_state,
 		       EXISTS (SELECT 1 FROM event_type_watchers etw
 		               WHERE etw.event_type_id = b.event_type_id AND etw.user_id = ?),
 		       EXISTS (SELECT 1 FROM booking_hosts bh
 		               WHERE bh.booking_id = b.id AND bh.user_id = ?)
 		FROM bookings b WHERE b.id = ?`, userID, userID, bookingID).
-		Scan(&etID, &status, &endStr, &watching, &alreadyHost)
+		Scan(&etID, &status, &startStr, &endStr, &approvalState, &watching, &alreadyHost)
 	if err == sql.ErrNoRows {
 		return ErrNotFound
 	}
@@ -913,10 +948,20 @@ func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
 	if !endAt.After(time.Now().UTC()) {
 		return ErrBookingEnded
 	}
+	if approvalState != ApprovalNone && approvalState != ApprovalApproved {
+		return ErrApprovalState
+	}
 	if alreadyHost != 0 {
 		return ErrHostAlreadyAssigned
 	}
-	_, err = s.db.ExecContext(ctx, `
+	busy, err := hostBusy(ctx, tx, userID, startStr, endStr, bookingID)
+	if err != nil {
+		return fmt.Errorf("booking: claim overlap: %w", err)
+	}
+	if busy {
+		return ErrDoubleBooked
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO booking_hosts (id, booking_id, user_id, is_primary, needs_sync)
 		VALUES (?, ?, ?, 0, 1)`, uid.New(), bookingID, userID)
 	if err != nil {
@@ -925,7 +970,7 @@ func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
 		}
 		return fmt.Errorf("booking: claim insert: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // SetHostNote writes the host's private note on a booking (migration 00080).
