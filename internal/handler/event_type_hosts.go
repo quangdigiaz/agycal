@@ -172,6 +172,14 @@ func (h *Handler) SetEventTypeHosts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[hh.UserID] = true
+		// There is no per-event-type host invitation/acceptance state.
+		// Owning an event type (or sharing a team) does not authorize
+		// volunteering other members: only instance admins may assign
+		// another host; non-admin editors may assign themselves only.
+		if !user.IsAdmin && hh.UserID != user.ID {
+			h.writeError(w, http.StatusForbidden, "only admins may assign another member as a host")
+			return
+		}
 		switch hh.Role {
 		case "required", "rotation":
 			hasAttendee = true

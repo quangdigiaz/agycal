@@ -30,6 +30,95 @@ func troubleshootDate(wd time.Weekday, minDays int) string {
 	return nextWeekday(time.Now().UTC().AddDate(0, 0, minDays), wd).Format("2006-01-02")
 }
 
+// TestTroubleshoot_perHostDisclosure covers legacy/shared host lists as well as
+// the member-owned event type injection boundary.
+func TestTroubleshoot_perHostDisclosure(t *testing.T) {
+	h, database, adminKey, _ := setupWorkspaceWithDB(t)
+	seedRoleUser(t, database, "et-owner", "et-owner@example.com", 0, 0, "cno_etowner")
+	seedRoleUser(t, database, "victim", "victim@example.com", 0, 0, "cno_victim")
+	seedRoleUser(t, database, "watcher", "watcher@example.com", 0, 0, "cno_watcher")
+	slug, etID := seedEventTypeHTTP(t, h, "cno_etowner")
+	seedFullAvailabilityDB(t, database, "victim")
+	date := troubleshootDate(time.Monday, 7)
+	// Admin assignment also models host rows that predate the new add gate.
+	body := `{"hosts":[{"user_id":"et-owner","role":"required"},{"user_id":"victim","role":"required"}]}`
+	if rec := putHosts(t, h, slug, adminKey, body); rec.Code != http.StatusOK {
+		t.Fatalf("admin hosts: %d %s", rec.Code, rec.Body.String())
+	}
+	mustExec(t, database, `INSERT INTO event_type_watchers (event_type_id,user_id) VALUES (?, 'watcher')`, etID)
+	createBookingViaHTTP(t, h, slug, date+"T10:00:00Z")
+	mustExec(t, database, `UPDATE event_types SET limit_per_day=10,limit_per_member=1 WHERE id=?`, etID)
+	for _, tc := range []struct {
+		name, key, own string
+		admin          bool
+	}{
+		{"owner", "cno_etowner", "et-owner", false},
+		{"assigned-host", "cno_victim", "victim", false},
+		{"watcher", "cno_watcher", "", false},
+		{"admin", adminKey, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, resp := troubleshoot(t, h, tc.key, slug, date)
+			if code != http.StatusOK {
+				t.Fatalf("troubleshoot: %d %v", code, resp)
+			}
+			if _, ok := resp["slots"].([]any); !ok {
+				t.Fatal("aggregate slots missing")
+			}
+			for _, raw := range resp["hosts"].([]any) {
+				host := raw.(map[string]any)
+				privileged := tc.admin || host["id"] == tc.own
+				for _, field := range []string{"weekly_rules", "work_windows", "busy"} {
+					items, ok := host[field].([]any)
+					if !ok || (privileged && len(items) == 0) || (!privileged && len(items) != 0) {
+						t.Errorf("host %v %s = %v; privileged=%v", host["id"], field, host[field], privileged)
+					}
+				}
+				if !privileged && (host["timezone"] != "" || host["override"] != nil) {
+					t.Errorf("private host metadata leaked: %v", host)
+				}
+			}
+			used := resp["limits"].([]any)[0].(map[string]any)["used_per_host"].(map[string]any)
+			for id := range used {
+				if !tc.admin && id != tc.own {
+					t.Errorf("foreign per-host count leaked: %v", used)
+				}
+			}
+			want := 1
+			if tc.admin {
+				want = 2
+			} else if tc.own == "" {
+				want = 0
+			}
+			if len(used) != want {
+				t.Errorf("used_per_host=%v; want %d entries", used, want)
+			}
+		})
+	}
+}
+
+func TestEventTypeHosts_memberCannotVolunteerOtherHost(t *testing.T) {
+	h, database, adminKey, _ := setupWorkspaceWithDB(t)
+	seedRoleUser(t, database, "member", "member@example.com", 0, 0, "cno_memberhosts")
+	seedRoleUser(t, database, "victim", "victim@example.com", 0, 0, "")
+	slug, _ := seedEventTypeHTTP(t, h, "cno_memberhosts")
+	self := `{"hosts":[{"user_id":"member","role":"required"}]}`
+	if rec := putHosts(t, h, slug, "cno_memberhosts", self); rec.Code != http.StatusOK {
+		t.Fatalf("self: %d %s", rec.Code, rec.Body.String())
+	}
+	foreign := `{"hosts":[{"user_id":"victim","role":"required"}]}`
+	if rec := putHosts(t, h, slug, "cno_memberhosts", foreign); rec.Code != http.StatusForbidden {
+		t.Errorf("foreign: %d; want 403: %s", rec.Code, rec.Body.String())
+	}
+	hosts := getHosts(t, h, slug, "cno_memberhosts")
+	if len(hosts.Items) != 1 || hosts.Items[0].UserID != "member" {
+		t.Errorf("rejected PUT changed hosts: %+v", hosts.Items)
+	}
+	if rec := putHosts(t, h, slug, adminKey, foreign); rec.Code != http.StatusOK {
+		t.Fatalf("admin: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestTroubleshoot_requiresDate(t *testing.T) {
 	h, key, _ := setupWorkspace(t)
 	slug, _ := seedEventTypeHTTP(t, h, key)

@@ -74,7 +74,7 @@ func TestTroubleshoot_WatcherSeesAggregateOnly(t *testing.T) {
 	for _, viewer := range []string{"watch", "host", owner} {
 		req := httptest.NewRequest(http.MethodGet, "/v1/event-types/et-pay/troubleshoot?date="+ds, nil)
 		req.SetPathValue("slug", "et-pay")
-		req = req.WithContext(context.WithValue(req.Context(), ctxKeyUser, AuthUser{ID: viewer}))
+		req = req.WithContext(context.WithValue(req.Context(), ctxKeyUser, AuthUser{ID: viewer, IsAdmin: viewer == owner}))
 		rec := httptest.NewRecorder()
 		h.TroubleshootSlots(rec, req)
 		if rec.Code != 200 {
@@ -105,8 +105,11 @@ func TestTroubleshoot_WatcherSeesAggregateOnly(t *testing.T) {
 			} else if len(hd.Busy) != 0 || len(hd.WeeklyRules) != 0 || hd.Timezone != "" || hd.Override != nil {
 				t.Fatalf("private detail exposed: %+v", hd)
 			}
-			if len(hd.WorkWindows) == 0 {
+			if visible && len(hd.WorkWindows) == 0 {
 				t.Fatal("work windows missing")
+			}
+			if !visible && len(hd.WorkWindows) != 0 {
+				t.Fatalf("work windows exposed to non-privileged viewer: %+v", hd)
 			}
 		}
 	}

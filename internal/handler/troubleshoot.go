@@ -123,6 +123,14 @@ WHERE slug = ? AND (? = 1 OR user_id = ?
 			hd.Name = ph.UserID
 		}
 
+		// Event-type management is not consent to disclose another host's
+		// private calendar. Instance owners are admins; only admins or the
+		// host themselves may inspect sensitive per-host diagnostics.
+		if !user.IsAdmin && ph.UserID != user.ID {
+			outHosts = append(outHosts, hd)
+			continue
+		}
+
 		hostLoc, rules, overrides, err := h.loadHostSchedule(r.Context(), ph.UserID, et.ID)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "troubleshoot: host schedule", "error", err, "host", ph.UserID)
@@ -206,13 +214,6 @@ WHERE slug = ? AND (? = 1 OR user_id = ?
 		for _, iv := range resIVs {
 			hd.Busy = append(hd.Busy, toIV(iv, "resource"))
 		}
-		// Non-managers may inspect their own calendar, never another host's.
-		if !canManageEventType(user, et.OwnerID) && ph.UserID != user.ID {
-			hd.Busy = []ivJSON{}
-			hd.WeeklyRules = []string{}
-			hd.Override = nil
-			hd.Timezone = ""
-		}
 		outHosts = append(outHosts, hd)
 	}
 
@@ -245,6 +246,10 @@ WHERE slug = ? AND (? = 1 OR user_id = ?
 			if limits.PerMember {
 				used := map[string]int{}
 				for _, ph := range pool {
+					// Counts span all event types and are private host data too.
+					if !user.IsAdmin && ph.UserID != user.ID {
+						continue
+					}
 					var n int
 					if err := h.db.QueryRowContext(r.Context(), `
 						SELECT COUNT(*) FROM bookings b
