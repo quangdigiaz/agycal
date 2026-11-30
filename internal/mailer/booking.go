@@ -100,7 +100,7 @@ func (d BookingData) Brand() string {
 	if d.BrandName != "" {
 		return d.BrandName
 	}
-	return "Calnode"
+	return "agycal"
 }
 
 // LogoPx is the email logo height in px, defaulting to 28 when unset.
@@ -477,7 +477,7 @@ Location: {{.LocationValue}}{{end}}
 
 Booking reference: {{.BookingID}}
 
-— Calnode
+— agycal
 `))
 
 var cancelOrgTmpl = template.Must(template.New("cancel-org").Parse(
@@ -513,7 +513,7 @@ Reason:   {{.CancellationReason}}{{end}}
 
 Booking reference: {{.BookingID}}
 
-— Calnode
+— agycal
 `))
 
 var rescheduleOrgTmpl = template.Must(template.New("reschedule-org").Parse(
@@ -557,7 +557,7 @@ Location: {{.LocationValue}}{{end}}
 
 Booking reference: {{.BookingID}}
 
-— Calnode
+— agycal
 `))
 
 var reminderOrgTmpl = template.Must(template.New("reminder-org").Parse(
@@ -625,7 +625,7 @@ Open your bookings dashboard to approve or decline this request.
 
 Booking reference: {{.BookingID}}
 
-— Calnode
+— agycal
 `))
 
 var declinedOrgTmpl = template.Must(template.New("declined-org").Parse(

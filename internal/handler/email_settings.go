@@ -280,7 +280,7 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.EmailFromName == "" {
-		req.EmailFromName = "Calnode"
+		req.EmailFromName = "agycal"
 	}
 	if req.RSVPAddress != nil {
 		*req.RSVPAddress = strings.TrimSpace(*req.RSVPAddress)

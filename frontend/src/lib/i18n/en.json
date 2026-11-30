@@ -79,11 +79,11 @@
 		},
 		"reportDialog": {
 			"title": "Report an issue",
-			"description": "Please search the existing issues first — it may already be reported or being worked on. The tracker is for reproducible bugs in Calnode; for setup help or \"how do I…\" questions, please use Discussions instead.",
+			"description": "Please search the existing issues first — it may already be reported or being worked on. The tracker is for reproducible bugs in agycal; for setup help or \"how do I…\" questions, please use Discussions instead.",
 			"searchIssues": "Search existing issues",
 			"reportBug": "Report a bug"
 		},
-		"headTitleSuffix": "Calnode"
+		"headTitleSuffix": "agycal"
 	},
 	"demo": {
 		"banner": {
@@ -104,7 +104,7 @@
 		}
 	},
 	"dashboard": {
-		"headTitle": "Dashboard — Calnode",
+		"headTitle": "Dashboard — agycal",
 		"title": "Dashboard",
 		"subtitleReady": "Your booking page is live and ready to share.",
 		"bookingLinkSingular": "Your booking link",
@@ -116,7 +116,7 @@
 		},
 		"checklist": {
 			"connectCalendar": "Connect your calendar",
-			"connectCalendarHintConfigured": "Calnode checks your calendar to prevent double-bookings.",
+			"connectCalendarHintConfigured": "agycal checks your calendar to prevent double-bookings.",
 			"connectCalendarHintUnconfigured": "Google Calendar setup required — see the Calendar page for details.",
 			"availability": "Set your availability",
 			"availabilityHint": "Define the hours when people can book time with you.",
@@ -128,7 +128,7 @@
 		}
 	},
 	"bookings": {
-		"headTitle": "Bookings — Calnode",
+		"headTitle": "Bookings — agycal",
 		"title": "Bookings",
 		"subtitle": {
 			"mine": "Meetings you are hosting.",
@@ -239,7 +239,7 @@
 		}
 	},
 	"availability": {
-		"headTitle": "Availability — Calnode",
+		"headTitle": "Availability — agycal",
 		"title": "Availability",
 		"subtitle": "Set your weekly hours and block off specific dates.",
 		"weeklyHours": "Weekly Hours",
@@ -316,7 +316,7 @@
 		}
 	},
 	"calendar": {
-		"headTitle": "Calendar — Calnode",
+		"headTitle": "Calendar — agycal",
 		"title": "Calendar",
 		"subtitle": "Connect one or more accounts. Choose which calendars are checked for conflicts, and which single calendar bookings are written into.",
 		"connectedSuccess": "Calendar connected successfully.",
@@ -355,7 +355,7 @@
 		"saving": "Saving…",
 		"confirmDisconnect": {
 			"title": "Disconnect this calendar?",
-			"description": "Calnode will stop checking it for conflicts. If it was your booking calendar, another connected calendar is promoted automatically.",
+			"description": "agycal will stop checking it for conflicts. If it was your booking calendar, another connected calendar is promoted automatically.",
 			"confirm": "Disconnect"
 		},
 		"confirmZoomDisconnect": {
@@ -404,7 +404,7 @@
 		}
 	},
 	"members": {
-		"headTitle": "Members — Calnode",
+		"headTitle": "Members — agycal",
 		"title": "Members",
 		"subtitle": "Manage workspace members, roles, and invites.",
 		"invite": {
@@ -518,7 +518,7 @@
 		}
 	},
 	"teams": {
-		"headTitle": "Teams — Calnode",
+		"headTitle": "Teams — agycal",
 		"title": "Teams",
 		"subtitle": "Group members for round-robin and group event types.",
 		"newTeam": "New team",
@@ -564,7 +564,7 @@
 		}
 	},
 	"eventTypes": {
-		"headTitle": "Event Types — Calnode",
+		"headTitle": "Event Types — agycal",
 		"title": "Event Types",
 		"subtitle": {
 			"mine": "Manage the types of meetings people can book with you.",
@@ -639,9 +639,9 @@
 		}
 	},
 	"recordings": {
-		"headTitle": "Recordings — Calnode",
+		"headTitle": "Recordings — agycal",
 		"title": "Recordings",
-		"subtitle": "Meeting recordings captured from Calnode video calls. Files live in your storage bucket; links below are short-lived. Download filenames use the meeting's date in UTC.",
+		"subtitle": "Meeting recordings captured from agycal video calls. Files live in your storage bucket; links below are short-lived. Download filenames use the meeting's date in UTC.",
 		"deleteAll": "Delete all",
 		"deleting": "Deleting…",
 		"empty": {
@@ -735,7 +735,7 @@
 		}
 	},
 	"webhooks": {
-		"headTitle": "Webhooks — Calnode",
+		"headTitle": "Webhooks — agycal",
 		"title": "Webhooks",
 		"subtitle": "Receive real-time notifications for booking events.",
 		"new": {
@@ -838,7 +838,7 @@
 		}
 	},
 	"connections": {
-		"headTitle": "Connected apps — Calnode",
+		"headTitle": "Connected apps — agycal",
 		"title": "Connected apps",
 		"subtitle": "AI agents and other apps you've connected to your scheduling tools (MCP) via sign-in.",
 		"connect": {
@@ -846,10 +846,10 @@
 			"description": "Add this URL as a custom connector in any MCP-capable app, then sign in when it asks. The app appears below once you approve it."
 		},
 		"mcpUrlAria": "MCP connector URL",
-		"claudeHint": "In Claude: Settings → Connectors → Add custom connector, paste the URL, then sign in with your Calnode account to authorize it. Access is scoped to your own role, and you can revoke it here at any time.",
+		"claudeHint": "In Claude: Settings → Connectors → Add custom connector, paste the URL, then sign in with your agycal account to authorize it. Access is scoped to your own role, and you can revoke it here at any time.",
 		"empty": {
 			"title": "No connected apps",
-			"description": "Use the URL above to add Calnode to an MCP-capable app. Once you approve it, it shows up here."
+			"description": "Use the URL above to add agycal to an MCP-capable app. Once you approve it, it shows up here."
 		},
 		"table": {
 			"app": "App",
@@ -865,7 +865,7 @@
 		}
 	},
 	"apiKeys": {
-		"headTitle": "API Keys — Calnode",
+		"headTitle": "API Keys — agycal",
 		"title": "API Keys",
 		"subtitle": "Authenticate CLI tools and integrations.",
 		"new": {
@@ -904,8 +904,8 @@
 	},
 	"auth": {
 		"login": {
-			"headTitle": "Sign in — Calnode",
-			"title": "Sign in to Calnode",
+			"headTitle": "Sign in — agycal",
+			"title": "Sign in to agycal",
 			"google": "Sign in with Google",
 			"microsoft": "Sign in with Microsoft",
 			"email": "Email",
@@ -932,15 +932,15 @@
 				"denied": "You denied access. Sign in is required to use the admin.",
 				"oauth": "OAuth error. Please try again.",
 				"userinfo": "Could not fetch your profile. Please try again.",
-				"noAccount": "No Calnode account found for your email. Contact your admin.",
+				"noAccount": "No agycal account found for your email. Contact your admin.",
 				"archived": "Your account has been archived. If you think this is an error, please contact your workspace admin.",
 				"session": "Could not create a session. Please try again.",
 				"link": "This login link is invalid or has expired. Request a new one below."
 			}
 		},
 		"claim": {
-			"headTitle": "Set up Calnode",
-			"title": "Welcome to Calnode",
+			"headTitle": "Set up agycal",
+			"title": "Welcome to agycal",
 			"subtitle": "You're the first here — create your owner account.",
 			"name": "Full name",
 			"email": "Email",
@@ -951,7 +951,7 @@
 			"error": "Setup failed. Please try again."
 		},
 		"invite": {
-			"headTitle": "Accept invite — Calnode",
+			"headTitle": "Accept invite — agycal",
 			"title": "You've been invited",
 			"checking": "Checking your invite…",
 			"invalid": "This invite link has expired or already been used. Ask your admin to send a new one.",
@@ -965,7 +965,7 @@
 			"error": "Could not complete setup. Please try again."
 		},
 		"forgot": {
-			"headTitle": "Forgot password — Calnode",
+			"headTitle": "Forgot password — agycal",
 			"title": "Forgot your password?",
 			"subtitle": "Enter your account email and we'll send you a link to set a new password.",
 			"email": "Email",
@@ -977,7 +977,7 @@
 			"invalidEmail": "Enter a valid email address first."
 		},
 		"reset": {
-			"headTitle": "Set a new password — Calnode",
+			"headTitle": "Set a new password — agycal",
 			"title": "Set a new password",
 			"subtitle": "Choose a password of at least 8 characters.",
 			"password": "New password",
@@ -993,7 +993,7 @@
 		}
 	},
 	"settings": {
-		"headTitle": "Settings — Calnode",
+		"headTitle": "Settings — agycal",
 		"title": "Settings",
 		"subtitle": "Manage your profile, preferences, and integrations.",
 		"nav": {
@@ -1126,7 +1126,7 @@
 			"businessName": {
 				"label": "Business name",
 				"placeholder": "Orchestratr",
-				"hint": "Used where there's no logo. Falls back to \"Calnode\" if left blank."
+				"hint": "Used where there's no logo. Falls back to \"agycal\" if left blank."
 			},
 			"logo": {
 				"label": "Logo",
@@ -1150,7 +1150,7 @@
 			},
 			"legal": {
 				"title": "Legal links",
-				"intro": "Links to your own privacy policy and terms. They appear in your public booking page footer, and your privacy policy is linked from the cookie-consent banner. You're the data controller for bookings made through your Calnode — these just point visitors to your policies.",
+				"intro": "Links to your own privacy policy and terms. They appear in your public booking page footer, and your privacy policy is linked from the cookie-consent banner. You're the data controller for bookings made through your agycal — these just point visitors to your policies.",
 				"privacy": {
 					"label": "Privacy policy URL",
 					"placeholder": "https://example.com/privacy"
@@ -1193,7 +1193,7 @@
 		},
 		"email": {
 			"title": "Email",
-			"subtitle": "How Calnode sends booking emails.",
+			"subtitle": "How agycal sends booking emails.",
 			"transport": {
 				"resend": "Sending via Resend API",
 				"smtp": "Sending via SMTP",
@@ -1219,7 +1219,7 @@
 				"fromAddress": "From address",
 				"fromAddressPlaceholder": "bookings@example.com",
 				"fromName": "From name",
-				"fromNamePlaceholder": "Calnode",
+				"fromNamePlaceholder": "agycal",
 				"tlsSection": "TLS / encryption",
 				"starttls": "STARTTLS",
 				"starttlsHint": "Recommended for port 587",
@@ -1229,10 +1229,10 @@
 			"sendTest": "Send test email",
 			"rsvp": {
 				"title": "RSVP tracking",
-				"subtitle": "For event types whose invites Calnode sends. Bookers' Yes / No / Maybe comes back through Resend and shows on the booking.",
+				"subtitle": "For event types whose invites agycal sends. Bookers' Yes / No / Maybe comes back through Resend and shows on the booking.",
 				"on": "On",
 				"off": "Off",
-				"fullAccessKey": "Needs a Full access Resend API key above: Calnode uses it to set up the webhook and to read replies. A sending-only key can't do either.",
+				"fullAccessKey": "Needs a Full access Resend API key above: agycal uses it to set up the webhook and to read replies. A sending-only key can't do either.",
 				"address": {
 					"label": "RSVP address",
 					"placeholder": "rsvp@reply.example.com",
@@ -1244,7 +1244,7 @@
 					"rerun": "Re-run setup",
 					"removeSecret": "Remove secret",
 					"clearOnSave": "The stored secret will be removed on save; RSVP tracking turns off.",
-					"autoSetupHint": "Calnode can create the webhook in your Resend account and store its signing secret.",
+					"autoSetupHint": "agycal can create the webhook in your Resend account and store its signing secret.",
 					"setupButton": "Set up webhook in Resend",
 					"checking": "Checking…",
 					"settingUp": "Setting up…",
@@ -1275,7 +1275,7 @@
 		},
 		"google": {
 			"originMismatch": {
-				"title": "This page is being viewed at a different domain than Calnode is configured for",
+				"title": "This page is being viewed at a different domain than agycal is configured for",
 				"body": "You're browsing {browserOrigin}, but this server's BASE_URL is set to {baseUrl}. The redirect URIs below are built from BASE_URL — if {browserOrigin} is your real domain (for example, after pointing a custom domain at this instance), update the BASE_URL environment variable/secret with your hosting provider and redeploy, then reload this page."
 			},
 			"setup": {
@@ -1288,7 +1288,7 @@
 				"guide": "Google's guide",
 				"step4": "Go to Credentials → Create Credentials → OAuth client ID. Set application type to Web application.",
 				"step5": "Under Authorised redirect URIs, add both redirect URLs shown below. Click Create. Copy the Client ID and Client Secret shown.",
-				"step5Localhost": "If you also run Calnode locally, add the http://localhost:3000/… variants of both URIs too.",
+				"step5Localhost": "If you also run agycal locally, add the http://localhost:3000/… variants of both URIs too.",
 				"step6": "Paste them into the form below and save."
 			},
 			"oauth": {
@@ -1302,7 +1302,7 @@
 			"redirectUris": {
 				"title": "Authorised redirect URIs",
 				"hint": "These must be registered on your OAuth client in Google Cloud (Credentials → your client → Authorised redirect URIs).",
-				"localhostHint": "If you also run Calnode locally, add the http://localhost:3000/… variants too."
+				"localhostHint": "If you also run agycal locally, add the http://localhost:3000/… variants too."
 			},
 			"toast": {
 				"saved": "Saved — go to Calendar to connect your account"
@@ -1333,7 +1333,7 @@
 				"title": "Redirect URL",
 				"hint": "This must be registered on your Zoom app (OAuth → Redirect URL + OAuth allow list)."
 			},
-			"multiMemberWarning": "Multi-member limit: only Zoom users on the same Zoom account as this app's owner can connect an unpublished app — members elsewhere are refused by Zoom before Calnode is involved. Options: {zoomDocs} (built-in video needs no Zoom app at all).",
+			"multiMemberWarning": "Multi-member limit: only Zoom users on the same Zoom account as this app's owner can connect an unpublished app — members elsewhere are refused by Zoom before agycal is involved. Options: {zoomDocs} (built-in video needs no Zoom app at all).",
 			"zoomDocs": "docs/ZOOM.md",
 			"toast": {
 				"saved": "Saved — each host can now connect Zoom from the Calendar page"
@@ -1350,10 +1350,10 @@
 				"cloud": "cloud.livekit.io",
 				"selfHosted": "self-hosted server",
 				"step2": "Copy the project's WebSocket URL (looks like wss://yourproject.livekit.cloud) and an API key + secret.",
-				"step3": "Paste them below and save. Bookings using \"Calnode Video (LiveKit)\" then get a built-in room — no per-host connection needed."
+				"step3": "Paste them below and save. Bookings using \"agycal Video (LiveKit)\" then get a built-in room — no per-host connection needed."
 			},
 			"livekit": {
-				"title": "Calnode Video (LiveKit)",
+				"title": "agycal Video (LiveKit)",
 				"subtitle": "Built-in video meetings hosted on your LiveKit server. Each booking gets a room link; guests join in the browser — no account or app required."
 			},
 			"serverUrl": "Server URL",
@@ -1373,8 +1373,8 @@
 				"subtitle": "Register this URL in LiveKit so recordings finalize with accurate duration and end cleanly when a meeting closes. Recordings still work without it — this just makes them reliable.",
 				"step1": "1. In LiveKit Cloud, open Project → Settings → Webhooks ({docs}).",
 				"docs": "docs",
-				"step2": "2. Add a webhook with the URL above, and attach the same API key you entered here — it signs the events so Calnode can verify them.",
-				"step3": "3. Save. LiveKit sends all project events to this one URL; Calnode verifies each signature and uses the recording-related ones."
+				"step2": "2. Add a webhook with the URL above, and attach the same API key you entered here — it signs the events so agycal can verify them.",
+				"step3": "3. Save. LiveKit sends all project events to this one URL; agycal verifies each signature and uses the recording-related ones."
 			},
 			"notetaker": {
 				"title": "AI meeting notes (notetaker)",
@@ -1387,7 +1387,7 @@
 				}
 			},
 			"toast": {
-				"saved": "Saved — \"Calnode Video (LiveKit)\" is now selectable as an event location",
+				"saved": "Saved — \"agycal Video (LiveKit)\" is now selectable as an event location",
 				"webhookCopied": "Webhook URL copied",
 				"copyFailed": "Could not copy — select and copy manually",
 				"disconnected": "LiveKit disconnected",
@@ -1531,7 +1531,7 @@
 		"tracking": {
 			"ga": {
 				"title": "Google Analytics & Tag Manager",
-				"subtitle": "Enter an ID and Calnode loads the official tag on your booking page automatically — no snippet to paste, and the page's CSP is handled for you. Leave a field blank to turn that tag off."
+				"subtitle": "Enter an ID and agycal loads the official tag on your booking page automatically — no snippet to paste, and the page's CSP is handled for you. Leave a field blank to turn that tag off."
 			},
 			"gtm": {
 				"label": "GTM Container ID",
@@ -1589,7 +1589,7 @@
 		}
 	},
 	"eventTypeEditor": {
-		"headTitle": "{name} — Event Type — Calnode",
+		"headTitle": "{name} — Event Type — agycal",
 		"back": "Event Types",
 		"previewTooltip": "Preview booking page",
 		"tabs": {
@@ -1655,7 +1655,7 @@
 				"zoom": "Zoom",
 				"teams": "Microsoft Teams",
 				"googleMeet": "Google Meet",
-				"livekit": "Calnode Video (LiveKit)",
+				"livekit": "agycal Video (LiveKit)",
 				"phone": "Phone call",
 				"phoneOutbound": "We call the attendee",
 				"link": "Video link",
@@ -1708,22 +1708,22 @@
 			"sentBy": "Sent by",
 			"delivery": {
 				"calendar": "The host's calendar",
-				"calnode": "Calnode, from your workspace",
+				"calnode": "agycal, from your workspace",
 				"none": "Your own system"
 			},
 			"hint": {
 				"calnode": "Invitees get the invite from your workspace's email sender ({email}), never from a host's own address. Hosts still see the meeting on their own calendar, with the meeting link.",
-				"none": "Neither the host's calendar nor Calnode sends the booker an invite, for when your own system does. Hosts still see the meeting on their own calendar, with the meeting link.",
-				"calendar": "The host's connected calendar invites the booker, so the invite shows the host's own email address. Choose Calnode to keep hosts' addresses private or to book as a team."
+				"none": "Neither the host's calendar nor agycal sends the booker an invite, for when your own system does. Hosts still see the meeting on their own calendar, with the meeting link.",
+				"calendar": "The host's connected calendar invites the booker, so the invite shows the host's own email address. Choose agycal to keep hosts' addresses private or to book as a team."
 			},
 			"appliesNewOnly": "Applies to new bookings only. Existing bookings keep the method they were sent with.",
 			"emailNotSetup": "Email isn't set up, so bookers won't receive an invite. Add a sender in {email}.",
-			"onlineNoneWarning": "This event type books an online meeting, so every booking has a join link, and Calnode will not send it to the booker. Pass its location_value from the booking.created webhook in your own confirmation.",
+			"onlineNoneWarning": "This event type books an online meeting, so every booking has a join link, and agycal will not send it to the booker. Pass its location_value from the booking.created webhook in your own confirmation.",
 			"settingsEmailLink": "Settings → Email"
 		},
 		"confirmNone": {
 			"title": "Send the booker no invite at all?",
-			"description": "Email is not set up in this workspace, so Calnode will not email the booker anything for this event type, and the host's calendar will not invite them either. The booker only hears from you if your own system sends the confirmation.",
+			"description": "Email is not set up in this workspace, so agycal will not email the booker anything for this event type, and the host's calendar will not invite them either. The booker only hears from you if your own system sends the confirmation.",
 			"confirm": "Use my own system"
 		},
 		"price": {
@@ -1917,21 +1917,21 @@
 			"sampleEventFallback": "My Event",
 			"locationLine": "Location: {value}",
 			"confirmation": {
-				"body": "Hi {attendee},\n\nYour booking has been confirmed.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test\n\nTo cancel, visit:\n[booking page]{note}\n— Calnode"
+				"body": "Hi {attendee},\n\nYour booking has been confirmed.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test\n\nTo cancel, visit:\n[booking page]{note}\n— agycal"
 			},
 			"cancellation": {
-				"body": "Hi {attendee},\n\nYour booking has been cancelled.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}\n\nTo rebook, visit:\n[booking page]{note}\n— Calnode"
+				"body": "Hi {attendee},\n\nYour booking has been cancelled.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}\n\nTo rebook, visit:\n[booking page]{note}\n— agycal"
 			},
 			"reschedule": {
-				"body": "Hi {attendee},\n\nYour booking has been rescheduled.\n\nEvent:    {event}\nWith:     {host}\nWas:      {prev}\nNow:      {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test{note}\n— Calnode"
+				"body": "Hi {attendee},\n\nYour booking has been rescheduled.\n\nEvent:    {event}\nWith:     {host}\nWas:      {prev}\nNow:      {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test{note}\n— agycal"
 			},
 			"reminder": {
-				"body": "Hi {attendee},\n\nThis is a reminder that your booking is coming up.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test{note}\n— Calnode"
+				"body": "Hi {attendee},\n\nThis is a reminder that your booking is coming up.\n\nEvent:    {event}\nWith:     {host}\nStart:    {start}\nEnd:      {end}{location}\n\nBooking reference: preview-test{note}\n— agycal"
 			},
 			"sampleStart": "Tomorrow, 2:00 PM UTC",
 			"samplePrev": "Today, 2:00 PM UTC",
 			"sampleEnd": "Tomorrow, {time} UTC",
-			"signature": "— Calnode"
+			"signature": "— agycal"
 		},
 		"ownerFallback": "the owner",
 		"error": {

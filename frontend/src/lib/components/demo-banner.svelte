@@ -35,7 +35,7 @@
 	<p>
 		<span class="font-semibold">{$t('demo.banner.title')}</span> — {$t('demo.banner.body')}
 		<a
-			href="https://github.com/Calnode/calnode"
+			href="https://github.com/quangdigiaz/agycal"
 			target="_blank"
 			rel="noopener noreferrer"
 			class="ml-1 font-medium underline"
