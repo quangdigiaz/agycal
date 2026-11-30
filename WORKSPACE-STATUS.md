@@ -10,7 +10,7 @@
 qua SSH, `/data/home`); bước verify đầu Phase 2 là `docker run hello-world` trong
 box, fail thì fallback Docker Desktop local. Token SSH không qua chat/repo. Repo public
 `quangdigiaz/agycal` đã push commit `a96a7fb`. Còn mở: D10 các mục trống trong
-`docs/SETUP-INFO.md` (không chặn). **Phase 2 đang chạy: đã merge Calnode upstream (giữ history + remote upstream), Instabox verify SSH + Docker 29.8.2 OK.**
+`docs/SETUP-INFO.md` (không chặn). **Phase 2 đang chạy: Calnode đã CHẠY THẬT trong Docker trên Instabox (`calnode-test`, port 3000, `/admin/` HTTP 200). Bước kế: SSH tunnel để test booking flow từ trình duyệt.**
 
 **2026-11-30 (tối — mở repo public):** anh Quang chốt repo GitHub
 **`quangdigiaz/agycal` PUBLIC, Apache-2.0** (D6 — `LICENSE` đổi MIT → Apache-2.0);
