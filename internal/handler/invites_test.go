@@ -87,6 +87,36 @@ func TestCreateInvite_replacesExisting(t *testing.T) {
 	}
 }
 
+func TestCreateInvite_emailRateLimited(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+	// Email enabled so each create really does attempt a send — the limiter
+	// only counts when mail can go out.
+	h.SetMailer(&stubMailer{}, "http://localhost")
+
+	for i := 1; i <= 4; i++ {
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.CreateInvite)(rec, createInviteReq("bob@example.com", key))
+		if i <= 3 && rec.Code != http.StatusCreated {
+			t.Fatalf("invite %d: got %d; want 201 — %s", i, rec.Code, rec.Body.String())
+		}
+		if i == 4 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("invite 4: got %d; want 429 — %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestCreateInvite_noEmailNotRateLimited(t *testing.T) {
+	// With no mail configured nothing is sent, so invites stay unlimited.
+	h, _, key, _ := setupWorkspaceWithDB(t)
+	for i := 0; i < 4; i++ {
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.CreateInvite)(rec, createInviteReq("bob@example.com", key))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("invite %d: got %d; want 201 — %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GET /v1/invites/{token}  and  POST /v1/invites/{token}/claim
 // ---------------------------------------------------------------------------
@@ -280,6 +310,38 @@ func TestResendInvite_reissuesFreshLink(t *testing.T) {
 	json.Unmarshal(rec3.Body.Bytes(), &list)
 	if len(list) != 1 {
 		t.Errorf("pending invites = %d; want 1 after resend", len(list))
+	}
+}
+
+func TestResendInvite_emailRateLimited(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+	h.SetMailer(&stubMailer{}, "http://localhost")
+
+	// Create counts as send #1; two resends reach the 3/min cap; the third
+	// resend must be refused before another link is minted.
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.CreateInvite)(rec, createInviteReq("bob@example.com", key))
+	created := mustCreated(t, rec, "create invite")
+	id := mustString(t, created, "id", "create invite")
+
+	resend := func(id string) *httptest.ResponseRecorder {
+		req := authReq(http.MethodPost, "/v1/invites/"+id+"/resend", "", key)
+		req.SetPathValue("id", id)
+		r := httptest.NewRecorder()
+		h.RequireAuth(h.ResendInvite)(r, req)
+		return r
+	}
+	for i := 1; i <= 2; i++ {
+		r := resend(id)
+		if r.Code != http.StatusOK {
+			t.Fatalf("resend %d: got %d; want 200 — %s", i, r.Code, r.Body.String())
+		}
+		var resp map[string]any
+		json.Unmarshal(r.Body.Bytes(), &resp)
+		id = mustString(t, resp, "id", "resend")
+	}
+	if r := resend(id); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("resend 3: got %d; want 429 — %s", r.Code, r.Body.String())
 	}
 }
 

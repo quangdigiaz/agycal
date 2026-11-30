@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/smtp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,5 +195,30 @@ func TestSMTP_Send_invalidRecipientNeverDials(t *testing.T) {
 	}
 	if n := accepted.Load(); n != 0 {
 		t.Errorf("Send opened %d connection(s) before refusing the recipient; want 0", n)
+	}
+}
+
+// email_from / email_from_name are operator settings validated at save time, but a
+// row written before that validation existed (or by a seeder) can still reach the
+// From: header — so the header line is sanitized at send time too.
+func TestSMTP_buildRaw_stripsCRLFFromFromFields(t *testing.T) {
+	s := NewSMTP("smtp.test.local", "25", "", "", "", "", false, false,
+		"from@test.local\r\nBcc: evil@example.com",
+		"Acme\r\nBcc: evil@example.com")
+
+	raw, err := s.buildRaw(Message{To: []string{"to@test.local"}, Subject: "hi", Text: "body"})
+	if err != nil {
+		t.Fatalf("buildRaw: %v", err)
+	}
+	headers, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	for _, line := range strings.Split(headers, "\r\n") {
+		if strings.HasPrefix(line, "Bcc:") {
+			t.Fatalf("injected header survived: %q\nfull headers:\n%s", line, headers)
+		}
+	}
+	// The leftover (unstrippable) text may stay inside a mangled From value —
+	// harmless, since what mattered was that it cannot start a header line.
+	if !strings.HasPrefix(headers, "Date:") || !strings.Contains(headers, "\r\nFrom: ") {
+		t.Errorf("legitimate headers malformed:\n%s", headers)
 	}
 }

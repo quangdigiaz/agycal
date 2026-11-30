@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Resend delivers received email ("inbound") as an email.received webhook, signed the Svix
@@ -87,6 +90,18 @@ func (e ResendInboundEvent) Recipients() []string {
 // pathological message from being read into memory whole.
 const maxRawEmail = 5 << 20
 
+// resendDownloadClient fetches the raw download_url Resend's API returns for a
+// received email (a signed URL, CloudFront per Resend's docs — not necessarily a
+// resend.com host, so a domain allowlist can't guard it). The URL is taken from a
+// provider response verbatim, so the transport resolves-and-checks every dial
+// through netutil.SafeTransport — including redirect hops — and refuses
+// private/loopback/link-local targets. A var so tests can substitute a plain
+// client against httptest's loopback listener.
+var resendDownloadClient = &http.Client{
+	Timeout:   resendTimeout,
+	Transport: netutil.SafeTransport(slog.Default(), "resend inbound: download SSRF block"),
+}
+
 // ReceivedEmail is a message Resend received: its original bytes plus what Resend itself
 // established about the sender. From is the header From address; the authentication
 // results are computed by Resend's receiving server, so the sender cannot forge them.
@@ -132,11 +147,18 @@ func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, 
 		got.SPF, got.DKIM, got.DMARC = a.SPF, a.DKIM, a.DMARC
 	}
 
+	// The download URL comes back in Resend's response. Only http/https is
+	// fetchable at all; anything else (file://, gopher, ...) is refused outright,
+	// and the guarded client above refuses private-network HTTP targets per dial.
+	dl, err := url.Parse(meta.Raw.DownloadURL)
+	if err != nil || (dl.Scheme != "https" && dl.Scheme != "http") || dl.Host == "" {
+		return ReceivedEmail{}, errors.New("resend inbound: raw download url is not http(s)")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, meta.Raw.DownloadURL, nil)
 	if err != nil {
 		return ReceivedEmail{}, err
 	}
-	resp, err := (&http.Client{Timeout: resendTimeout}).Do(req)
+	resp, err := resendDownloadClient.Do(req)
 	if err != nil {
 		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", err)
 	}

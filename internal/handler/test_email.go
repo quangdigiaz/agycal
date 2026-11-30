@@ -116,6 +116,11 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// Preview mail is still outbound mail a caller can trigger on demand — the
+	// same per-destination limiter that guards magic links applies.
+	if !h.allowEmailSend(w, "test", user.Email) {
+		return
+	}
 	if err := h.mailer.Send(r.Context(), mailer.Message{
 		To:      []string{user.Email},
 		Subject: "[TEST] " + subject,

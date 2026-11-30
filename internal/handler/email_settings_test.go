@@ -198,6 +198,59 @@ func TestPatchEmailSettings_invalidPort(t *testing.T) {
 	}
 }
 
+func TestPatchEmailSettings_rejectsInvalidEmailFrom(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+
+	cases := map[string]string{
+		// Header injection: CR/LF inside the From value would let a saved
+		// setting inject arbitrary headers (Bcc: evil@x) into every email sent.
+		"crlf bcc injection": `{"smtp_host":"smtp.example.com","email_from":"noreply@example.com\r\nBcc:evil@example.com"}`,
+		"lf only":            `{"smtp_host":"smtp.example.com","email_from":"a@b.com\nBcc:evil@example.com"}`,
+		"control char":       `{"smtp_host":"smtp.example.com","email_from":"a@b.com"}`,
+		// Not a bare address — display names belong in email_from_name.
+		"display name": `{"smtp_host":"smtp.example.com","email_from":"Acme <noreply@example.com>"}`,
+		"angle only":   `{"smtp_host":"smtp.example.com","email_from":"<noreply@example.com>"}`,
+		"not an addr":  `{"smtp_host":"smtp.example.com","email_from":"not-an-address"}`,
+	}
+	for name, body := range cases {
+		req := authReq(http.MethodPatch, "/v1/settings/email", body, key)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.PatchEmailSettings)(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d; want 400 — %s", name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPatchEmailSettings_rejectsControlCharsInFromName(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+
+	body := `{"smtp_host":"smtp.example.com","email_from_name":"Acme\r\nBcc:evil@example.com"}`
+	req := authReq(http.MethodPatch, "/v1/settings/email", body, key)
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.PatchEmailSettings)(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("got %d; want 400 — %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPatchEmailSettings_acceptsValidFrom(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+
+	body := `{"smtp_host":"smtp.example.com","email_from":"noreply@example.com","email_from_name":"Acme Bookings"}`
+	req := authReq(http.MethodPatch, "/v1/settings/email", body, key)
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.PatchEmailSettings)(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d; want 200 — %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["email_from"] != "noreply@example.com" {
+		t.Errorf("email_from = %q", resp["email_from"])
+	}
+}
+
 func TestPatchEmailSettings_requiresAuth(t *testing.T) {
 	h, _, _, _ := setupWorkspaceWithDB(t)
 	req := httptest.NewRequest(http.MethodPatch, "/v1/settings/email",
@@ -277,6 +330,26 @@ func TestTestEmailConnection_requiresAuth(t *testing.T) {
 	h.RequireAuth(h.TestEmailConnection)(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("got %d; want 401", rec.Code)
+	}
+}
+
+func TestTestEmailConnection_rateLimited(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+
+	// Email enabled via a stub so the send "succeeds" and only the
+	// destination limiter can stop it: 3/min per address.
+	h.SetMailer(&stubMailer{}, "http://localhost")
+
+	for i := 1; i <= 4; i++ {
+		req := authReq(http.MethodPost, "/v1/settings/email/test", "", key)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.TestEmailConnection)(rec, req)
+		if i <= 3 && rec.Code != http.StatusOK {
+			t.Fatalf("send %d: got %d; want 200 — %s", i, rec.Code, rec.Body.String())
+		}
+		if i == 4 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("send 4: got %d; want 429 — %s", rec.Code, rec.Body.String())
+		}
 	}
 }
 

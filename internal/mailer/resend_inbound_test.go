@@ -3,8 +3,11 @@ package mailer
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,5 +128,78 @@ func TestParseICSReply_ignoresNonReplies(t *testing.T) {
 		if _, err := ParseICSReply([]byte(raw)); !errors.Is(err, ErrNoReply) {
 			t.Errorf("%s: got %v; want ErrNoReply", name, err)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// FetchReceived — raw download URL safety
+// ---------------------------------------------------------------------------
+
+// fetchReceivedStub serves the metadata call and counts hits on the raw
+// download URL. Returns the raw server for direct hit assertions.
+func fetchReceivedStub(t *testing.T, downloadURL func(raw string) string) (hits *atomic.Int32, raw string) {
+	t.Helper()
+	hits = &atomic.Int32{}
+	mux := http.NewServeMux()
+	var srv *httptest.Server
+	mux.HandleFunc("/emails/receiving/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"from":"guest@example.com","raw":{"download_url":%q}}`, downloadURL(srv.URL+"/raw"))
+	})
+	mux.HandleFunc("/raw", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte("From: guest@example.com\r\n\r\nraw message"))
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	oldBase := resendAPIBase
+	resendAPIBase = srv.URL
+	t.Cleanup(func() { resendAPIBase = oldBase })
+	return hits, srv.URL
+}
+
+func TestFetchReceived_downloadsRaw(t *testing.T) {
+	// Point the download client at an ordinary transport so the httptest
+	// (loopback) server is reachable — the production default refuses it.
+	orig := resendDownloadClient
+	resendDownloadClient = &http.Client{Timeout: resendTimeout}
+	t.Cleanup(func() { resendDownloadClient = orig })
+	hits, _ := fetchReceivedStub(t, func(raw string) string { return raw })
+
+	got, err := FetchReceived(t.Context(), "re_test", "em-1")
+	if err != nil {
+		t.Fatalf("FetchReceived: %v", err)
+	}
+	if got.From != "guest@example.com" {
+		t.Errorf("From = %q", got.From)
+	}
+	if !strings.Contains(string(got.Raw), "raw message") {
+		t.Errorf("Raw = %q; want the downloaded body", got.Raw)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("raw download hits = %d; want 1", hits.Load())
+	}
+}
+
+func TestFetchReceived_refusesUnsafeDownloadURL(t *testing.T) {
+	// The download client keeps its default SSRF-guarded transport: any URL
+	// Resend's response points at a private/loopback/link-local address must
+	// fail WITHOUT a request being made.
+	for name, dl := range map[string]func(raw string) string{
+		"loopback":    func(raw string) string { return raw }, // http://127.0.0.1:…/raw
+		"metadata":    func(string) string { return "http://169.254.169.254/latest/meta-data" },
+		"private net": func(string) string { return "http://192.168.1.1/raw" },
+		"bad scheme":  func(string) string { return "file:///etc/passwd" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hits, _ := fetchReceivedStub(t, dl)
+			if _, err := FetchReceived(t.Context(), "re_test", "em-1"); err == nil {
+				t.Fatalf("download_url %s: expected refusal, got nil error", name)
+			}
+			if hits.Load() != 0 {
+				t.Errorf("raw endpoint was hit %d times; want 0 (refused before fetch)", hits.Load())
+			}
+		})
 	}
 }

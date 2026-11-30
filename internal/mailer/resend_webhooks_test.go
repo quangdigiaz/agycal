@@ -62,6 +62,11 @@ func (f *fakeResend) start(t *testing.T, apiKey string) {
 	prev := resendAPIBase
 	resendAPIBase = srv.URL
 	t.Cleanup(func() { resendAPIBase = prev })
+	// The stub download URL is loopback, which the production SSRF-guarded
+	// client rightly refuses — swap in a plain client for the fake.
+	prevClient := resendDownloadClient
+	resendDownloadClient = &http.Client{Timeout: resendTimeout}
+	t.Cleanup(func() { resendDownloadClient = prevClient })
 }
 
 const inboundURL = "https://book.example.com/v1/email/inbound/resend"

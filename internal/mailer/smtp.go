@@ -208,7 +208,9 @@ func (s *SMTP) Send(ctx context.Context, msg Message) error {
 		}
 	}
 
-	if err := c.Mail(s.from); err != nil {
+	// MAIL FROM takes the envelope sender verbatim, so it gets the same
+	// control-character strip as the From: header (see stripHeaderControl).
+	if err := c.Mail(stripHeaderControl(s.from)); err != nil {
 		return fmt.Errorf("mailer: MAIL FROM: %w", err)
 	}
 	for _, to := range msg.To {
@@ -290,8 +292,22 @@ func messageIDDomainOK(d string) bool {
 	return true
 }
 
+// stripHeaderControl removes C0/C1 control characters — CR and LF above all — from
+// a value destined for an SMTP command line or header line. Settings are validated
+// when they are saved, but a row written before that validation existed (or seeded
+// directly) still reaches here, so the header-destined fields are sanitized again at
+// send time rather than trusted.
+func stripHeaderControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func (s *SMTP) buildRaw(msg Message) ([]byte, error) {
-	from := mail.Address{Name: s.fromName, Address: s.from}
+	from := mail.Address{Name: stripHeaderControl(s.fromName), Address: stripHeaderControl(s.from)}
 
 	// mime.QEncoding.Encode returns the string unchanged when it is pure ASCII
 	// (no control characters, no bytes > 0x7E). When it contains non-ASCII or

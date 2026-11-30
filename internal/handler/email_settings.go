@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -282,6 +283,20 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 	if req.EmailFromName == "" {
 		req.EmailFromName = "agycal"
 	}
+	// email_from and email_from_name are interpolated verbatim into the SMTP
+	// MAIL FROM command and the From: header line, so both must be free of
+	// header-breaking control characters, and email_from must be a bare
+	// address — a display name here would be written back out unparsed.
+	req.EmailFrom = strings.TrimSpace(req.EmailFrom)
+	if req.EmailFrom != "" && !validEmailFrom(req.EmailFrom) {
+		h.writeError(w, http.StatusBadRequest,
+			"email_from must be a plain address like noreply@example.com, without a display name")
+		return
+	}
+	if hasHeaderControlChars(req.EmailFromName) {
+		h.writeError(w, http.StatusBadRequest, "email_from_name cannot contain control characters")
+		return
+	}
 	if req.RSVPAddress != nil {
 		*req.RSVPAddress = strings.TrimSpace(*req.RSVPAddress)
 		if *req.RSVPAddress != "" && !validRSVPAddress(*req.RSVPAddress) {
@@ -394,6 +409,31 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 	h.GetEmailSettings(w, r)
 }
 
+// hasHeaderControlChars reports whether v carries a C0 or C1 control character.
+// Anything heading for an SMTP header line (From display name, From address)
+// must not: a CR/LF ends the header line and lets the value inject headers of
+// its own (Bcc: attacker@…).
+func hasHeaderControlChars(v string) bool {
+	for _, r := range v {
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
+			return true
+		}
+	}
+	return false
+}
+
+// validEmailFrom requires a bare address — no display-name part and no comment —
+// because the value is interpolated verbatim into the SMTP MAIL FROM command and
+// the From: header's address slot. mail.ParseAddress also refuses CR/LF, and the
+// control-char check keeps belt-and-suspenders parity with what smtp.go strips.
+func validEmailFrom(v string) bool {
+	if hasHeaderControlChars(v) {
+		return false
+	}
+	a, err := mail.ParseAddress(v)
+	return err == nil && a.Name == "" && a.Address == v
+}
+
 // testEmailTimeout bounds the interactive test-send. Short on purpose: see the call site.
 const testEmailTimeout = 12 * time.Second
 
@@ -466,6 +506,13 @@ func (h *Handler) TestEmailConnection(w http.ResponseWriter, r *http.Request) {
 	transport := TransportSMTP
 	if cfg, cfgErr := LoadEmailSettingsFromDB(h.db, h.encKey); cfgErr == nil && cfg != nil {
 		_, transport = BuildMailer(*cfg)
+	}
+
+	// The test send goes to the admin's own address, but it is still outbound
+	// mail a caller can trigger on demand — the same per-destination limiter
+	// that guards magic links applies.
+	if !h.allowEmailSend(w, "test", user.Email) {
+		return
 	}
 
 	if err := h.mailer.Send(ctx, mailer.Message{

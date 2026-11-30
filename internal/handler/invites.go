@@ -59,6 +59,14 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The invite email is an admin-triggered outbound send to an arbitrary
+	// address — the same per-destination limiter that guards magic links caps
+	// how often one address can be mailed. Only counted when a send will
+	// actually be attempted; with no mailer configured nothing leaves.
+	if h.isEmailEnabled() && !h.allowEmailSend(w, "invite", req.Email) {
+		return
+	}
+
 	id, inviteURL, expiresAt, err := h.issueInvite(r.Context(), req.Email, admin.Name, admin.ID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "invite: issue", "error", err)
@@ -136,6 +144,11 @@ func (h *Handler) ResendInvite(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "resend invite: lookup", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// Same destination limiter as CreateInvite — a resend is another send.
+	if h.isEmailEnabled() && !h.allowEmailSend(w, "invite", email) {
 		return
 	}
 

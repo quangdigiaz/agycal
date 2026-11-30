@@ -29,7 +29,10 @@ func TestSendTestEmail_success(t *testing.T) {
 
 	slug, _ := seedEventTypeHTTP(t, h, key)
 
-	for _, typ := range []string{"confirmation", "cancellation", "reschedule", "reminder"} {
+	// Only three types here: the destination limiter allows 3 sends/minute to
+	// one address, so a fourth would land on the limiter rather than the send
+	// path this test exercises. The fourth kind is covered there instead.
+	for _, typ := range []string{"confirmation", "cancellation", "reschedule"} {
 		stub.lastMsg = mailer.Message{}
 		req := authReq(http.MethodPost, "/v1/event-types/"+slug+"/test-email",
 			`{"type":"`+typ+`"}`, key)
@@ -54,6 +57,31 @@ func TestSendTestEmail_success(t *testing.T) {
 			t.Errorf("type=%s: mailer.Send not called", typ)
 		} else if stub.lastMsg.Subject[:7] != "[TEST] " {
 			t.Errorf("type=%s: subject %q; want [TEST] prefix", typ, stub.lastMsg.Subject)
+		}
+	}
+}
+
+func TestSendTestEmail_rateLimited(t *testing.T) {
+	h, _, key, _ := setupWorkspaceWithDB(t)
+	h.SetMailer(&stubMailer{}, "http://localhost")
+	slug, _ := seedEventTypeHTTP(t, h, key)
+
+	// The destination limiter allows 3 sends/minute to one address; the 4th
+	// must be refused before any send is attempted. "reminder" goes first so
+	// it still gets a successful-send check after the success test dropped it
+	// for the limiter's sake.
+	types := []string{"reminder", "confirmation", "confirmation", "confirmation"}
+	for i, typ := range types {
+		req := authReq(http.MethodPost, "/v1/event-types/"+slug+"/test-email",
+			`{"type":"`+typ+`"}`, key)
+		req.SetPathValue("slug", slug)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.SendTestEmail)(rec, req)
+		if i < 3 && rec.Code != http.StatusOK {
+			t.Fatalf("send %d (%s): got %d; want 200 — %s", i+1, typ, rec.Code, rec.Body.String())
+		}
+		if i == 3 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("send 4: got %d; want 429 — %s", rec.Code, rec.Body.String())
 		}
 	}
 }
