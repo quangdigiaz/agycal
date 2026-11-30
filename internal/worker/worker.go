@@ -16,6 +16,7 @@ import (
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/netutil"
+	"github.com/calnode/calnode/internal/secret"
 	"github.com/calnode/calnode/internal/sms"
 	"github.com/calnode/calnode/internal/uid"
 	"github.com/calnode/calnode/internal/webhook"
@@ -36,6 +37,8 @@ type Worker struct {
 	httpClient *http.Client
 	publicURL  string                                         // booker-facing base URL for outbound email links/assets
 	handlers   map[string]func(context.Context, string) error // custom job types (e.g. notetaker)
+	webhookAllowedCIDRs []*net.IPNet                          // WEBHOOK_ALLOWED_CIDRS — also passed to the SMS webhook sender
+	encKey              [32]byte                              // decrypts server_settings *_enc secrets (e.g. sms_twilio_token_enc)
 	done       chan struct{}
 }
 
@@ -56,6 +59,7 @@ func WithHTTPClient(c *http.Client) func(*Worker) {
 // netutil.SafeTransportAllowing.
 func WithWebhookAllowedCIDRs(allowed []*net.IPNet) func(*Worker) {
 	return func(w *Worker) {
+		w.webhookAllowedCIDRs = allowed
 		if len(allowed) > 0 {
 			// A new client rather than a mutated one, so a client handed in through
 			// WithHTTPClient is never altered behind its owner's back.
@@ -65,6 +69,13 @@ func WithWebhookAllowedCIDRs(allowed []*net.IPNet) func(*Worker) {
 			}
 		}
 	}
+}
+
+// WithEncKey sets the AES-256 key used to decrypt server_settings *_enc
+// columns (e.g. sms_twilio_token_enc). A zero key matches secret.ParseKey("")
+// — fine for dev/test, where encryption is effectively keyed by zero too.
+func WithEncKey(key [32]byte) func(*Worker) {
+	return func(w *Worker) { w.encKey = key }
 }
 
 // WithMailer configures the mailer used to send reminder emails.
@@ -406,13 +417,38 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 func (w *Worker) loadSMSConfig(ctx context.Context) (sms.Config, int, error) {
 	var c sms.Config
 	var dailyLimit int
+	var tokenEnc, tokenLegacy string
 	err := w.db.QueryRowContext(ctx, `
-		SELECT sms_provider, sms_webhook_url, sms_twilio_sid, sms_twilio_token,
-		       sms_twilio_from, sms_daily_limit
+		SELECT sms_provider, sms_webhook_url, sms_twilio_sid, sms_twilio_token_enc,
+		       sms_twilio_token, sms_twilio_from, sms_daily_limit
 		FROM server_settings WHERE id = 1`).
-		Scan(&c.Provider, &c.WebhookURL, &c.TwilioSID, &c.TwilioToken,
-			&c.TwilioFrom, &dailyLimit)
-	return c, dailyLimit, err
+		Scan(&c.Provider, &c.WebhookURL, &c.TwilioSID, &tokenEnc,
+			&tokenLegacy, &c.TwilioFrom, &dailyLimit)
+	if err != nil {
+		return c, dailyLimit, err
+	}
+	switch {
+	case tokenEnc != "":
+		tok, derr := secret.Decrypt(w.encKey, tokenEnc)
+		if derr != nil {
+			return c, dailyLimit, fmt.Errorf("worker: sms: decrypt twilio token: %w", derr)
+		}
+		c.TwilioToken = tok
+	case tokenLegacy != "":
+		// Rows written before sms_twilio_token_enc existed still hold cleartext.
+		// Use it for this send, then re-encrypt and blank the plaintext column —
+		// a lazy one-time migration so Litestream backups stop carrying the secret.
+		c.TwilioToken = tokenLegacy
+		if enc, eerr := secret.Encrypt(w.encKey, tokenLegacy); eerr == nil {
+			if _, uerr := w.db.ExecContext(ctx, `
+				UPDATE server_settings
+				SET sms_twilio_token_enc = ?, sms_twilio_token = ''
+				WHERE id = 1`, enc); uerr != nil {
+				w.logger.WarnContext(ctx, "sms: twilio token lazy re-encrypt failed", "error", uerr)
+			}
+		}
+	}
+	return c, dailyLimit, nil
 }
 
 // smsSegmentsSentToday sums billed segments logged during the current UTC day —
@@ -498,7 +534,7 @@ func (w *Worker) sendSMS(ctx context.Context, payload string) error {
 		}
 	}
 
-	sendErr := sms.New(cfg, w.logger).Send(ctx, phone, body, p.BookingID, p.Kind)
+	sendErr := sms.New(cfg, w.logger, w.webhookAllowedCIDRs).Send(ctx, phone, body, p.BookingID, p.Kind)
 	if sendErr != nil {
 		w.logSMS(ctx, p.BookingID, phone, body, segments, cfg.Provider, "failed", sendErr.Error())
 		return fmt.Errorf("worker: sms: send: %w", sendErr)

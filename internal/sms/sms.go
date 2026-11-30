@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Config is the SMS slice of server_settings (migration 00079). Provider '' or
@@ -99,8 +102,20 @@ type Sender struct {
 	logger *slog.Logger
 }
 
-func New(cfg Config, logger *slog.Logger) *Sender {
-	return &Sender{cfg: cfg, client: &http.Client{Timeout: 15 * time.Second}, logger: logger}
+// New builds a Sender. The webhook URL is operator-configured, so the dial path
+// resolves-and-checks every target through netutil.SafeTransportAllowing — the
+// same SSRF guard webhook delivery uses — meaning a URL that re-resolves to a
+// private address after being saved is still refused at send time. allowed is
+// the operator's WEBHOOK_ALLOWED_CIDRS exception list (nil = strict).
+func New(cfg Config, logger *slog.Logger, allowed []*net.IPNet) *Sender {
+	return &Sender{
+		cfg: cfg,
+		client: &http.Client{
+			Timeout:   15 * time.Second,
+			Transport: netutil.SafeTransportAllowing(logger, "sms: webhook SSRF block", allowed),
+		},
+		logger: logger,
+	}
 }
 
 // Send delivers the message via the configured provider.

@@ -5,11 +5,20 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+// loopbackAllow lets tests point the webhook sender at httptest's 127.0.0.1 —
+// the dial-time SSRF guard (netutil.SafeTransportAllowing) refuses private
+// targets unless the operator allowlist says otherwise, exactly like
+// WEBHOOK_ALLOWED_CIDRS in production.
+var loopbackAllow = []*net.IPNet{
+	{IP: net.ParseIP("127.0.0.0").To4(), Mask: net.CIDRMask(8, 32)},
+}
 
 func TestSegments(t *testing.T) {
 	cases := []struct {
@@ -70,7 +79,7 @@ func TestWebhookProvider(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := New(Config{Provider: "webhook", WebhookURL: srv.URL}, slog.Default())
+	s := New(Config{Provider: "webhook", WebhookURL: srv.URL}, slog.Default(), loopbackAllow)
 	if err := s.Send(context.Background(), "+8491", "hello", "b1", "confirmation"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -84,7 +93,7 @@ func TestWebhookProviderNon2xx(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	s := New(Config{Provider: "webhook", WebhookURL: srv.URL}, slog.Default())
+	s := New(Config{Provider: "webhook", WebhookURL: srv.URL}, slog.Default(), loopbackAllow)
 	if err := s.Send(context.Background(), "+8491", "x", "b1", "reminder"); err == nil {
 		t.Fatal("expected error on non-2xx")
 	}

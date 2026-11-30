@@ -3,7 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
+
+	"github.com/calnode/calnode/internal/secret"
 )
 
 // smsSettingsJSON is the admin view of the SMS provider config (migration
@@ -27,18 +30,18 @@ func (h *Handler) GetSMSSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = user
 	var out smsSettingsJSON
-	var token string
+	var token, tokenEnc string
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT sms_provider, sms_webhook_url, sms_twilio_sid, sms_twilio_token,
-		       sms_twilio_from, sms_daily_limit
+		       sms_twilio_token_enc, sms_twilio_from, sms_daily_limit
 		FROM server_settings WHERE id = 1`).
 		Scan(&out.Provider, &out.WebhookURL, &out.TwilioSID, &token,
-			&out.TwilioFrom, &out.DailyLimit)
+			&tokenEnc, &out.TwilioFrom, &out.DailyLimit)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	out.HasTwilioToken = token != ""
+	out.HasTwilioToken = token != "" || tokenEnc != ""
 	var used int
 	if err := h.db.QueryRowContext(r.Context(), `
 		SELECT COALESCE(SUM(segments), 0) FROM sms_log
@@ -50,8 +53,9 @@ func (h *Handler) GetSMSSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpdateSMSSettings handles PATCH /v1/settings/sms (admin). Every field is
-// optional; the Twilio token only changes when sent non-empty, so the masked
-// GET round-trips safely.
+// optional; the Twilio token is write-only — omit it to keep the stored one,
+// send "" to clear — and is stored encrypted in sms_twilio_token_enc so the
+// masked GET round-trips safely.
 func (h *Handler) UpdateSMSSettings(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireAdmin(w, r)
 	if !ok {
@@ -82,6 +86,29 @@ func (h *Handler) UpdateSMSSettings(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "daily_limit cannot be negative (0 = unlimited)")
 		return
 	}
+	if req.WebhookURL != nil && *req.WebhookURL != "" {
+		u, err := url.ParseRequestURI(*req.WebhookURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+			h.writeError(w, http.StatusBadRequest, "webhook_url must be a valid http or https URL")
+			return
+		}
+		// Validate only when the URL actually changes: the editor round-trips the
+		// whole form, so re-checking an unchanged URL would make an install with a
+		// legitimately stored (now-rejected) URL unsaveable — while the dial-time
+		// SSRF guard (netutil.SafeTransportAllowing) still enforces on every send.
+		var storedURL string
+		if err := h.db.QueryRowContext(r.Context(),
+			`SELECT sms_webhook_url FROM server_settings WHERE id = 1`).Scan(&storedURL); err != nil {
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if *req.WebhookURL != storedURL {
+			if err := validateWebhookURL(r.Context(), u, h.webhookAllowedCIDRs); err != nil {
+				h.writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
 	var sets []string
 	var args []any
 	set := func(col string, v any) { sets = append(sets, col+" = ?"); args = append(args, v) }
@@ -94,8 +121,22 @@ func (h *Handler) UpdateSMSSettings(w http.ResponseWriter, r *http.Request) {
 	if req.TwilioSID != nil {
 		set("sms_twilio_sid", *req.TwilioSID)
 	}
-	if req.TwilioToken != nil && *req.TwilioToken != "" {
-		set("sms_twilio_token", *req.TwilioToken)
+	if req.TwilioToken != nil {
+		// Pointer semantics like storeEmailSecret: omitted = keep, "" = clear,
+		// non-empty = encrypt into sms_twilio_token_enc. The legacy plaintext
+		// column is always blanked so cleartext stops landing in backups.
+		enc := ""
+		if *req.TwilioToken != "" {
+			var err error
+			enc, err = secret.Encrypt(h.encKey, *req.TwilioToken)
+			if err != nil {
+				h.logger.ErrorContext(r.Context(), "encrypt twilio token", "error", err)
+				h.writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+		}
+		set("sms_twilio_token_enc", enc)
+		set("sms_twilio_token", "")
 	}
 	if req.TwilioFrom != nil {
 		set("sms_twilio_from", *req.TwilioFrom)
