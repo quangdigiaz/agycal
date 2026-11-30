@@ -15,7 +15,7 @@ Dev box Linux qua SSH:
 |---|---|
 | Host | `ssh.instabox.sh` |
 | Port | `2222` |
-| User (SSH token — **điền full vào `.env`, KHÔNG điền ở đây**) | `ibssh_fj3y…` |
+| User | `ibssh_...` (full token nằm trong `.env`, không ghi ở đây) |
 | Thư mục làm việc | `/data/home` |
 
 ## 2. Tên miền & truy cập
@@ -62,12 +62,12 @@ trực tiếp vào `.env` hoặc trên server:
 
 ## Cách đưa SSH token cho em (Devin) đăng nhập Instabox
 
-Em cần SSH user đầy đủ (`ibssh_fj3y…`) để `ssh` vào box. Vì repo là public,
+Em cần SSH user đầy đủ (`ibssh_...`) để `ssh` vào box. Vì repo là public,
 anh **không dán** vào file này — thay vào đó anh điền vào file `.env` ở gốc repo
 (đã gitignored, chỉ nằm trên máy anh):
 
 ```
-INSTABOX_SSH_USER=<dán full ibssh_... vào đây>
+INSTABOX_SSH_USER=ibssh_...
 ```
 
 Anh cứ mở `.env` (cạnh file này là `docs/SETUP-INFO.md`, `.env` nằm ở
@@ -77,4 +77,4 @@ Hostname ssh.instabox.sh
 
 Port     2222
 
-URI ssh://ibssh_…@ssh.instabox.sh:2222 (xem .env)
+URI ssh://ibssh_...@ssh.instabox.sh:2222 (xem .env)
