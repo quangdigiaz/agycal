@@ -39,9 +39,10 @@ func (h *Handler) startBookingCheckout(ctx context.Context, provider payments.Pr
 		return "", err
 	}
 	if _, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'pending', payment_provider = ?, payment_session_id = ?
+		`UPDATE bookings SET payment_status = 'pending', payment_provider = ?, payment_session_id = ?,
+		     checkout_expected_amount = ?, checkout_expected_currency = ?
 		 WHERE id = ?`,
-		provider.Name(), sess.ID, bookingID); err != nil {
+		provider.Name(), sess.ID, priceCents, currency, bookingID); err != nil {
 		return "", err
 	}
 	return sess.URL, nil
@@ -93,27 +94,46 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	res, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'paid', payment_ref = ?,
+	// Only legacy rows with a NULL snapshot use the current event price. A checkout's
+	// agreed price must survive subsequent event-type edits.
+	const markPaid = `UPDATE bookings SET payment_status = 'paid', payment_ref = ?,
 		     amount_paid_cents = ?, amount_paid_currency = ?
 		 WHERE id = ? AND payment_status = 'pending'
 		   AND payment_session_id = ? AND ? != ''
 		   AND EXISTS (SELECT 1 FROM event_types et WHERE et.id = bookings.event_type_id
-		       AND et.price_cents > 0 AND et.price_cents = ?
-		       AND LOWER(COALESCE(NULLIF(et.currency, ''), 'usd')) = LOWER(?))`,
-		paymentIntentID, amountCents, currency, bookingID, sessionID, sessionID, amountCents, currency)
+		       AND COALESCE(bookings.checkout_expected_amount, et.price_cents) > 0
+		       AND COALESCE(bookings.checkout_expected_amount, et.price_cents) = ?
+		       AND LOWER(COALESCE(bookings.checkout_expected_currency, NULLIF(et.currency, ''), 'usd')) = LOWER(?))`
+	args := []any{paymentIntentID, amountCents, currency, bookingID, sessionID, sessionID, amountCents, currency}
+	res, err := h.db.ExecContext(ctx, markPaid+` AND status != 'cancelled'`, args...)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		h.logger.WarnContext(ctx, "stripe: skipped confirmation (payment mismatch or already resolved)", "booking_id", bookingID)
+		// Cancellation can win before the payment notification. Record the charge,
+		// but never reconstruct or dispatch a confirmation for a cancelled booking.
+		late, err := h.db.ExecContext(ctx, markPaid+` AND status = 'cancelled'`, args...)
+		if err != nil {
+			h.logger.ErrorContext(ctx, "stripe: record late cancelled payment", "error", err, "booking_id", bookingID)
+			return
+		}
+		if n, _ := late.RowsAffected(); n > 0 {
+			h.logger.WarnContext(ctx, "stripe: payment arrived after cancellation; refund required", "booking_id", bookingID)
+			h.refundBookingPayment(ctx, bookingID)
+		} else {
+			h.logger.WarnContext(ctx, "stripe: skipped confirmation (payment mismatch or already resolved)", "booking_id", bookingID)
+		}
 		return // fail closed on session/amount/currency mismatch; never double-dispatch
 	}
 
 	b, err := h.bookingSvc.Get(ctx, bookingID)
 	if err != nil || b == nil {
 		h.logger.ErrorContext(ctx, "stripe: load paid booking", "error", err, "booking_id", bookingID)
+		return
+	}
+	if b.Status == "cancelled" {
+		h.refundBookingPayment(ctx, bookingID)
 		return
 	}
 	// Reconstruct the confirmation context from the booking's event type + organizer.
@@ -132,6 +152,43 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, 
 	// the background, so the webhook is acknowledged immediately (well under Stripe's timeout).
 	// dispatchBookingConfirmation manages its own context, so fire-and-forget is safe.
 	go h.dispatchBookingConfirmation(b, in) // #nosec G118 -- deliberately its own context.Background(); see dispatchBookingConfirmation's doc comment
+}
+
+// verifyPaidReturn treats the session id as a bearer capability, scoped to this
+// event type. URL parameters alone never authorize a conversion or confirmation.
+func (h *Handler) verifyPaidReturn(ctx context.Context, slug, sessionID string) (bool, int64, string) {
+	if sessionID == "" {
+		return false, 0, ""
+	}
+	var bookingID, paymentStatus, status string
+	var amount int64
+	var currency string
+	if err := h.db.QueryRowContext(ctx, `SELECT b.id, b.payment_status, b.status,
+		COALESCE(b.amount_paid_cents, 0), COALESCE(b.amount_paid_currency, '')
+		FROM bookings b JOIN event_types et ON et.id = b.event_type_id
+		WHERE b.payment_session_id = ? AND et.slug = ?`, sessionID, slug).
+		Scan(&bookingID, &paymentStatus, &status, &amount, &currency); err != nil {
+		return false, 0, ""
+	}
+	if paymentStatus == "pending" {
+		provider := h.getPaymentProvider()
+		if provider == nil {
+			return false, 0, ""
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		session, err := provider.GetSession(ctx, sessionID)
+		if err != nil || session == nil || !session.Paid || session.ID != sessionID || session.Metadata["booking_id"] != bookingID {
+			return false, 0, ""
+		}
+		h.confirmPaidBooking(ctx, bookingID, session.ID, session.PaymentRef, session.AmountMinor, session.Currency)
+		if err := h.db.QueryRowContext(ctx, `SELECT payment_status, status,
+			COALESCE(amount_paid_cents, 0), COALESCE(amount_paid_currency, '') FROM bookings WHERE id = ?`, bookingID).
+			Scan(&paymentStatus, &status, &amount, &currency); err != nil {
+			return false, 0, ""
+		}
+	}
+	return paymentStatus == "paid" && status != "cancelled", amount, currency
 }
 
 // releaseUnpaidHold cancels a still-pending booking whose Checkout session expired, freeing
@@ -162,10 +219,15 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if provider == nil || !provider.Capabilities().Refunds {
 		return
 	}
-	var paymentRef string
+	var paymentRef, endAt string
 	if err := h.db.QueryRowContext(ctx,
-		`SELECT COALESCE(payment_ref, '') FROM bookings WHERE id = ?`,
-		bookingID).Scan(&paymentRef); err != nil {
+		`SELECT COALESCE(payment_ref, ''), end_at FROM bookings WHERE id = ?`,
+		bookingID).Scan(&paymentRef, &endAt); err != nil {
+		return
+	}
+	end, err := time.Parse(time.RFC3339Nano, endAt)
+	if err != nil || !end.After(time.Now().UTC()) {
+		h.logger.WarnContext(ctx, "stripe: refund skipped for ended booking or invalid end time", "booking_id", bookingID, "error", err)
 		return
 	}
 	if paymentRef == "" {

@@ -7,38 +7,28 @@ import (
 	"testing"
 )
 
-// The ?paid=1 return-from-Stripe path must only fire conversion analytics for a
-// REAL Stripe Checkout session (cs_test_/cs_live_) on a paid event — otherwise an
-// arbitrary unauthenticated link can pollute the operator's GA4/GTM.
 func TestBookPage_paidReturn_conversionGuarded(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
-
-	req := httptest.NewRequest(http.MethodGet, "/book/"+slug, nil)
+	req := httptest.NewRequest(http.MethodGet, "/book/"+slug+"?paid=1&session_id=cs_live_fake", nil)
 	req.SetPathValue("slug", slug)
 	rec := httptest.NewRecorder()
 	h.BookPage(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", rec.Code)
+		t.Fatalf("status=%d; want 200", rec.Code)
 	}
+	// The paid-return block is separate from the ordinary form-submit conversion.
 	body := rec.Body.String()
-
-	// The emitted script must contain the session-id shape check and gate the
-	// conversion events on it AND on the event actually being paid.
-	if !strings.Contains(body, `/^cs_(test|live)_/`) {
-		t.Error("booking page missing the Stripe session_id format guard")
+	start := strings.Index(body, "var params = new URLSearchParams")
+	if start < 0 {
+		t.Fatal("missing paid-return block")
 	}
-	if !strings.Contains(body, `PRICE_CENTS > 0 && /^cs_(test|live)_/.test(_sid)`) {
-		t.Error("conversion events are not gated on PRICE_CENTS > 0 + valid session_id")
+	end := strings.Index(body[start:], "const cardEl")
+	if end < 0 {
+		t.Fatal("missing paid-return block end")
 	}
-	// The push/convert calls must live INSIDE the guard, not after it.
-	guardIdx := strings.Index(body, `PRICE_CENTS > 0 && /^cs_(test|live)_/.test(_sid)`)
-	pushIdx := strings.Index(body, `calnode_booking_confirmed`)
-	convIdx := strings.Index(body, `ga4Convert(true`)
-	if pushIdx == -1 || convIdx == -1 {
-		t.Fatal("booking page missing the paid-return conversion calls")
-	}
-	if pushIdx < guardIdx || convIdx < guardIdx {
-		t.Error("conversion calls appear before the session_id guard — order wrong")
+	block := body[start : start+end]
+	if strings.Contains(block, "calnodePush('calnode_booking_confirmed'") || strings.Contains(block, "ga4Convert(true") {
+		t.Fatal("unverified paid return emits conversion calls")
 	}
 }

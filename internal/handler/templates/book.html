@@ -390,7 +390,7 @@ body {
   // is confirmed by webhook. Show a payment-received confirmation instead of the picker.
   (function () {
     var params = new URLSearchParams(window.location.search);
-    if (params.get('paid') !== '1') return;
+    if (params.get('paid') !== '1' || !{{.PaidConfirmed}}) return;
     var _ch3 = document.querySelector('#confirm-view h3');
     var _csub = document.querySelector('#confirm-view .sub');
     if (_ch3) _ch3.textContent = t('payment_received');
@@ -398,25 +398,26 @@ body {
     showView('confirm-view');
     // Fire the conversion event for paid bookings too (the form-submit path redirected to
     // Stripe before it could). transaction_id lets GA4/GTM dedupe on refresh.
-    // Guard: only a REAL Stripe redirect back may fire it — the event must be paid AND the
-    // session_id a genuine Checkout id (cs_test_/cs_live_). An arbitrary ?paid=1&session_id=x
-    // link is unauthenticated and must not pollute the operator's GA4/GTM. The confirmation
-    // display above stays cosmetic-only for those.
+    // Only the backend-verified session/booking state may authorize a conversion.
+    {{if .PaidConfirmed}}
     var _sid = params.get('session_id') || '';
-    if (PRICE_CENTS > 0 && /^cs_(test|live)_/.test(_sid)) {
+    var _paidAmount = {{.PaidAmount}} / 100;
+    var _paidCurrency = {{.PaidCurrency}};
+    {
       if (window.__CALNODE_DL && typeof calnodePush === 'function') {
         calnodePush('calnode_booking_confirmed', {
           event_type_slug: SLUG,
           event_type_name: EVENT_NAME,
           status: 'confirmed',
           is_paid: true,
-          value: PRICE_CENTS / 100,
-          currency: (CURRENCY || 'usd').toUpperCase(),
+          value: _paidAmount,
+          currency: _paidCurrency.toUpperCase(),
           transaction_id: _sid,
         });
       }
-      if (typeof ga4Convert === 'function') ga4Convert(true, PRICE_CENTS / 100, CURRENCY, _sid);
+      if (typeof ga4Convert === 'function') ga4Convert(true, _paidAmount, _paidCurrency, _sid);
     }
+    {{end}}
   })();
 
   // ── Mobile step-flow ────────────────────────────────────────────────────────

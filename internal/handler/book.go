@@ -44,7 +44,10 @@ type bookQuestion struct {
 }
 
 type bookPageData struct {
-	PhoneChoice bool
+	PaidConfirmed bool
+	PaidAmount    int64
+	PaidCurrency  string
+	PhoneChoice   bool
 	// PhoneRequired is the "we'll call you" location: the same phone field, but required,
 	// because the attendee's number is the only way the host can reach them.
 	PhoneRequired bool
@@ -615,6 +618,10 @@ func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 	// cookie) — without this, a shared cache/CDN in front of a self-hosted instance would
 	// serve the first visitor's language to everyone. See internal-docs/i18n-plan.md.
 	w.Header().Set("Vary", "Accept-Language, Cookie")
+	if r.URL.Query().Get("paid") == "1" {
+		w.Header().Set("Cache-Control", "no-store")
+		data.PaidConfirmed, data.PaidAmount, data.PaidCurrency = h.verifyPaidReturn(r.Context(), slug, r.URL.Query().Get("session_id"))
+	}
 	if err := bookTmpl.Execute(w, data); err != nil {
 		h.logger.ErrorContext(r.Context(), "book page: template", "error", err)
 	}

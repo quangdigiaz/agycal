@@ -49,7 +49,7 @@ func refundTestClient(t *testing.T, h *Handler, handler func(w http.ResponseWrit
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(handler))
 	t.Cleanup(srv.Close)
-	sc, err := payments.NewStripe("sk_test_x", "", "")
+	sc, err := payments.NewStripe("sk_test_x", "", "whsec_test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +89,28 @@ func TestRefundBookingPayment_claimsOnce(t *testing.T) {
 	}
 }
 
-// TestRefundBookingPayment_failureRevertsClaim proves a Stripe error leaves the
-// booking payable-again: the claim reverts to paid so a later cancel retries
-// instead of silently keeping the money.
+// An ended booking must never trigger a cancellation refund.
+func TestRefundBookingPayment_pastEndNoop(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET start_at='2000-01-01T10:00:00Z', end_at='2000-01-01T10:30:00Z' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	h.refundBookingPayment(context.Background(), "b-pay")
+	var status string
+	if err := database.QueryRow(`SELECT payment_status FROM bookings WHERE id='b-pay'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 || status != "paid" {
+		t.Fatalf("refund calls=%d status=%s; want 0, paid", calls.Load(), status)
+	}
+}
+
+// A Stripe error reverts the claim so a later cancel can retry safely.
 func TestRefundBookingPayment_failureRevertsClaim(t *testing.T) {
 	h, database, _ := newRefundTestSetup(t)
 
