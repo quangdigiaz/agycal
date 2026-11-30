@@ -93,6 +93,12 @@ func (h *Handler) RecordStart(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusFailedDependency, "no storage is configured for recordings")
 		return
 	}
+	// Serialize check+start+insert per room: without the lock two concurrent starts both pass
+	// the "no active recording" SELECT below and both start an egress. The loser waits, sees
+	// the winner's active row, and returns the idempotent 200.
+	mu := h.roomLock(room)
+	mu.Lock()
+	defer mu.Unlock()
 	lk := h.getLiveKit()
 
 	// Idempotent: if this room is already recording, succeed without starting a second egress.
@@ -139,7 +145,14 @@ func (h *Handler) RecordStop(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.finalizeActiveRecording(r.Context(), room)
+	mu := h.roomLock(room)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := h.finalizeActiveRecording(r.Context(), room); err != nil {
+		// The capture is still running — do NOT mark the row complete or clear the banner.
+		h.writeError(w, http.StatusBadGateway, "could not stop the recording — it's still running; try again")
+		return
+	}
 	h.mergeRoomMeta(r.Context(), room, "recording", false)
 	h.writeJSON(w, http.StatusOK, map[string]any{"recording": false})
 }
@@ -149,25 +162,30 @@ func (h *Handler) RecordStop(w http.ResponseWriter, r *http.Request) {
 // LiveKit. The object_key was set at start, so the recording stays listed and downloadable; the
 // webhook, if it later arrives, just refines the duration. Without this a stopped recording's row
 // stays 'active' forever and blocks the next record/start in the same room (idempotent no-op).
-func (h *Handler) finalizeActiveRecording(ctx context.Context, room string) {
+func (h *Handler) finalizeActiveRecording(ctx context.Context, room string) error {
 	lk := h.getLiveKit()
 	if lk == nil {
-		return
+		return nil
 	}
 	var egressID string
 	_ = h.db.QueryRowContext(ctx,
 		`SELECT egress_id FROM recordings WHERE room = ? AND status = 'active' LIMIT 1`, room).Scan(&egressID)
 	if egressID == "" {
-		return
+		return nil
 	}
 	if err := lk.StopEgress(ctx, egressID); err != nil {
+		// Don't mark the row complete: the egress is still capturing. Leave it 'active' so a
+		// retried stop (or the egress webhook) can find and finalize it.
 		h.logger.ErrorContext(ctx, "livekit: stop egress", "error", err, "egress", egressID)
+		return fmt.Errorf("stop egress %s: %w", egressID, err)
 	}
 	if _, err := h.db.ExecContext(ctx,
 		`UPDATE recordings SET status = 'complete', updated_at = datetime('now')
 		 WHERE room = ? AND status = 'active'`, room); err != nil {
 		h.logger.ErrorContext(ctx, "livekit: close recording row", "error", err, "room", room)
+		return fmt.Errorf("close recording row: %w", err)
 	}
+	return nil
 }
 
 // RecordConsent handles POST /v1/livekit/consent — a participant's response to the recording
@@ -574,7 +592,7 @@ func (h *Handler) LiveKitWebhook(w http.ResponseWriter, r *http.Request) {
 	// Room closed (host ended it, or everyone left) — stop + finalize any recording still running,
 	// so it never outlives the meeting. (Requires the webhook to be registered in LiveKit.)
 	if ev.Event == "room_finished" && ev.Room.Name != "" {
-		h.finalizeActiveRecording(r.Context(), ev.Room.Name)
+		_ = h.finalizeActiveRecording(r.Context(), ev.Room.Name)
 		w.WriteHeader(http.StatusOK)
 		return
 	}

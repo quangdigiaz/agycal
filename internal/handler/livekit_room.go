@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -163,6 +164,41 @@ func (h *Handler) isBookingHost(ctx context.Context, room, userID string) bool {
 	err := h.db.QueryRowContext(ctx,
 		`SELECT 1 FROM booking_hosts WHERE booking_id = ? AND user_id = ? LIMIT 1`, bookingID, userID).Scan(&x)
 	return err == nil
+}
+
+// liveKitRoomLocks serializes per-room mutations that are check-then-act sequences across an
+// external call (recording start, host handoff): without it two concurrent requests can both
+// pass their guard check and then interleave their side effects (two egresses, zero hosts).
+// Keyed by (handler, room) so parallel test handlers never lock each other. Entries are never
+// evicted — a mutex is tiny and rooms are bounded by real bookings.
+var liveKitRoomLocks sync.Map // map[liveKitRoomLockKey]*sync.Mutex
+
+type liveKitRoomLockKey struct {
+	h    *Handler
+	room string
+}
+
+// roomLock returns the per-room mutex serializing LiveKit host/egress mutations for this room.
+func (h *Handler) roomLock(room string) *sync.Mutex {
+	mu, _ := liveKitRoomLocks.LoadOrStore(liveKitRoomLockKey{h, room}, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+// peekRoom resolves the room name from either token kind WITHOUT authorizing — used only to
+// pick the per-room mutex before the lock is taken; authorizeHost still performs the real
+// authorization inside the critical section.
+func (h *Handler) peekRoom(roomToken, accessToken string) string {
+	lk := h.getLiveKit()
+	if lk == nil {
+		return ""
+	}
+	if room, _, _, err := lk.VerifyRoomToken(roomToken); err == nil {
+		return room
+	}
+	if room, _, err := lk.VerifyAccessToken(accessToken); err == nil {
+		return room
+	}
+	return ""
 }
 
 // demoteOtherHosts clears the host role from anyone currently marked host in the room (sets
@@ -326,7 +362,12 @@ func (h *Handler) EndRoom(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.finalizeActiveRecording(r.Context(), room) // stop + close any running recording before tearing down
+	// Stop + close any running recording before tearing down. Best-effort: if the egress stop
+	// fails the row stays 'active' (a retry/webhook can pick it up) and deleting the room kills
+	// the capture anyway.
+	if err := h.finalizeActiveRecording(r.Context(), room); err != nil {
+		h.logger.WarnContext(r.Context(), "livekit: finalize recording before end", "error", err, "room", room)
+	}
 	if err := h.getLiveKit().DeleteRoom(r.Context(), room); err != nil {
 		h.logger.ErrorContext(r.Context(), "livekit: end room", "error", err, "room", room)
 		h.writeError(w, http.StatusBadGateway, "could not end the meeting")
@@ -336,9 +377,9 @@ func (h *Handler) EndRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 // ReassignHost handles POST /v1/livekit/room/reassign-host — makes one participant the single
-// host. It promotes the target FIRST, then demotes every other host — that ordering keeps the
-// room from ever having zero hosts (or a demoted-only host) if a concurrent host action lands
-// mid-handoff; a race can at most leave two hosts briefly. This serves three flows:
+// host. It promotes the target FIRST, then demotes every other host — and the whole
+// authorize+promote+demote sequence runs under the per-room lock, so two concurrent handoffs
+// can never interleave into a zero-host room. This serves three flows:
 // passing host on leave, transferring host while staying (the caller steps down), and the
 // booking owner reclaiming host (target = the caller's own identity).
 func (h *Handler) ReassignHost(w http.ResponseWriter, r *http.Request) {
@@ -350,6 +391,14 @@ func (h *Handler) ReassignHost(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	// Serialize authorize+promote+demote per room: two concurrent handoffs would otherwise
+	// each promote their target then demote the other's — leaving zero hosts. peekRoom only
+	// picks the lock; authorization still happens below, inside the critical section.
+	if room := h.peekRoom(req.Token, req.At); room != "" {
+		mu := h.roomLock(room)
+		mu.Lock()
+		defer mu.Unlock()
 	}
 	room, ok := h.authorizeHost(w, r, req.Token, req.At)
 	if !ok {
