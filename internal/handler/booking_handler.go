@@ -1025,6 +1025,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		Organizer: booking.Attendee{
 			Name:         req.Name,
 			Email:        req.Email,
+			Phone:        req.Phone,
 			IANATimezone: req.Timezone,
 			Locale:       i18n.Resolve("", req.Language).Code,
 		},
@@ -1552,6 +1553,9 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	// before anything that can stall.
 	if err := h.enqueueBookingReminders(ctx, b.EventTypeID, b.ID, b.StartAt); err != nil {
 		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
+	}
+	if err := h.enqueueConfirmationSMS(ctx, b.EventTypeID, b.ID); err != nil {
+		h.logger.Error("enqueue confirmation sms", "error", err, "booking_id", b.ID)
 	}
 	bData := mailer.BookingData{
 		BookingID:         b.ID,
@@ -2700,14 +2704,69 @@ func (h *Handler) enqueueBookingReminders(ctx context.Context, etID, bookingID s
 	}
 
 	if len(hours) == 0 {
-		return h.enqueueReminder(ctx, bookingID, startAt, 24)
+		if err := h.enqueueReminder(ctx, bookingID, startAt, 24); err != nil {
+			return err
+		}
+		return h.enqueueReminderSMS(ctx, etID, bookingID, startAt, 24)
 	}
 	for _, hb := range hours {
 		if err := h.enqueueReminder(ctx, bookingID, startAt, hb); err != nil {
 			return err
 		}
+		if err := h.enqueueReminderSMS(ctx, etID, bookingID, startAt, hb); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// enqueueSMSJob inserts one sms.send job to run at runAt. Kind is
+// "confirmation" or "reminder" (migration 00079).
+func (h *Handler) enqueueSMSJob(ctx context.Context, bookingID, kind string, hoursBefore int, runAt time.Time) error {
+	payload, err := json.Marshal(map[string]any{
+		"booking_id": bookingID, "kind": kind, "hours_before": hoursBefore,
+	})
+	if err != nil {
+		return fmt.Errorf("enqueue sms: marshal payload: %w", err)
+	}
+	_, err = h.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
+		VALUES (?, 'sms.send', ?, ?, 'pending', 0, 3)`,
+		uid.New(), string(payload), runAt.Format(time.RFC3339))
+	return err
+}
+
+// enqueueReminderSMS mirrors the reminder hours with sms.send jobs, but only
+// when the event type opted into sms_reminders. The job itself no-ops if no
+// provider is configured or the booker left no phone.
+func (h *Handler) enqueueReminderSMS(ctx context.Context, etID, bookingID string, startAt time.Time, hoursBefore int) error {
+	var on int
+	if err := h.db.QueryRowContext(ctx,
+		`SELECT COALESCE(sms_reminders, 0) FROM event_types WHERE id = ?`, etID).Scan(&on); err != nil {
+		return fmt.Errorf("enqueue sms reminder: load flag: %w", err)
+	}
+	if on == 0 {
+		return nil
+	}
+	runAt, ok := reminderRunAt(startAt, hoursBefore, time.Now())
+	if !ok {
+		return nil
+	}
+	return h.enqueueSMSJob(ctx, bookingID, "reminder", hoursBefore, runAt)
+}
+
+// enqueueConfirmationSMS schedules the immediate confirmation text when the
+// event type opted into sms_confirmation.
+func (h *Handler) enqueueConfirmationSMS(ctx context.Context, etID, bookingID string) error {
+	var on int
+	if err := h.db.QueryRowContext(ctx,
+		`SELECT COALESCE(sms_confirmation, 0) FROM event_types WHERE id = ?`, etID).Scan(&on); err != nil {
+		return fmt.Errorf("enqueue sms confirmation: load flag: %w", err)
+	}
+	if on == 0 {
+		return nil
+	}
+	return h.enqueueSMSJob(ctx, bookingID, "confirmation", 0, time.Now())
 }
 
 // replaceReminderJobs atomically deletes all non-running reminder jobs for a

@@ -58,6 +58,11 @@ type eventTypeJSON struct {
 	LimitPerMonth  int  `json:"limit_per_month"`
 	LimitPerYear   int  `json:"limit_per_year"`
 	LimitPerMember bool `json:"limit_per_member"`
+	// SMS flags (migration 00079): send a text to the booker's phone on
+	// confirmation and at each configured reminder time. Only effective when a
+	// provider is configured in /v1/settings/sms.
+	SmsConfirmation bool `json:"sms_confirmation"`
+	SmsReminders    bool `json:"sms_reminders"`
 	// InviteDelivery is who sends the booker's calendar invite: "calendar" (each host's
 	// connected calendar, from the host's own address), "calnode" (Calnode's own .ics,
 	// from the instance sender, so no host address reaches the booker) or "none" (no one:
@@ -131,7 +136,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
-	var isActive, isPublic, showTaken, reqConf, pendBlocks, perMember int
+	var isActive, isPublic, showTaken, reqConf, pendBlocks, perMember, smsConf, smsRem int
 	var expiryMinutes int
 	var limDay, limWeek, limMonth, limYear sql.NullInt64
 
@@ -148,6 +153,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&reqConf, &pendBlocks, &expiryMinutes,
 		&limDay, &limWeek, &limMonth, &limYear, &perMember,
+		&smsConf, &smsRem,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -174,6 +180,8 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	et.LimitPerMonth = int(limMonth.Int64)
 	et.LimitPerYear = int(limYear.Int64)
 	et.LimitPerMember = perMember != 0
+	et.SmsConfirmation = smsConf != 0
+	et.SmsReminders = smsRem != 0
 	if msgConf.Valid {
 		et.MsgConfirmation = &msgConf.String
 	}
@@ -218,7 +226,8 @@ const etColumns = `id, slug, name, description,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 	price_cents, currency, invite_delivery, display_order,
 	requires_confirmation, pending_blocks_slot, request_expiry_minutes,
-	limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member`
+	limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member,
+	sms_confirmation, sms_reminders`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -435,6 +444,8 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		LimitPerMonth        *int     `json:"limit_per_month"`
 		LimitPerYear         *int     `json:"limit_per_year"`
 		LimitPerMember       *bool    `json:"limit_per_member"`
+		SmsConfirmation      *bool    `json:"sms_confirmation"`
+		SmsReminders         *bool    `json:"sms_reminders"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -522,6 +533,12 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		inviteDelivery = mode
 	}
+	boolInt := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
 	reqConf := 0
 	if req.RequiresConfirmation != nil && *req.RequiresConfirmation {
 		reqConf = 1
@@ -579,14 +596,17 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, invite_delivery,
 		   msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
 		   requires_confirmation, pending_blocks_slot, request_expiry_minutes,
-		   limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member,
+		   sms_confirmation, sms_reminders)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, inviteDelivery,
 		defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
 		reqConf, pendBlocks, expiryMinutes,
-		limDay, limWeek, limMonth, limYear, perMember)
+		limDay, limWeek, limMonth, limYear, perMember,
+		boolInt(req.SmsConfirmation != nil && *req.SmsConfirmation),
+		boolInt(req.SmsReminders != nil && *req.SmsReminders))
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "slug already in use")
@@ -782,6 +802,8 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		LimitPerMonth        *int     `json:"limit_per_month"`
 		LimitPerYear         *int     `json:"limit_per_year"`
 		LimitPerMember       *bool    `json:"limit_per_member"`
+		SmsConfirmation      *bool    `json:"sms_confirmation"`
+		SmsReminders         *bool    `json:"sms_reminders"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -967,6 +989,20 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			v = 1
 		}
 		set("limit_per_member", v)
+	}
+	if req.SmsConfirmation != nil {
+		v := 0
+		if *req.SmsConfirmation {
+			v = 1
+		}
+		set("sms_confirmation", v)
+	}
+	if req.SmsReminders != nil {
+		v := 0
+		if *req.SmsReminders {
+			v = 1
+		}
+		set("sms_reminders", v)
 	}
 	var newInviteDelivery string
 	if req.InviteDelivery != nil {

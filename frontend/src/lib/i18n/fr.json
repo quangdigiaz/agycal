@@ -1760,7 +1760,11 @@
 			"limitPerMonth": "Par mois",
 			"limitPerYear": "Par an",
 			"limitPerMember": "Compter par hôte (tous ses événements)",
-			"limitPerMemberHint": "Activé : les réservations de chaque hôte comptent vers la limite quel que soit l'événement — ex. un médecin voit au plus N patients par jour."
+			"limitPerMemberHint": "Activé : les réservations de chaque hôte comptent vers la limite quel que soit l'événement — ex. un médecin voit au plus N patients par jour.",
+			"smsTitle": "Notifications SMS",
+			"smsConfirmation": "Envoyer un SMS au client à la confirmation",
+			"smsReminders": "Envoyer un SMS au client à chaque rappel",
+			"smsHint": "Nécessite un fournisseur SMS dans les paramètres et un numéro sur la réservation."
 		},
 		"hosts": {
 			"intro": "Qui peut être l'hôte de cet événement, et comment les réunions sont pourvues.",

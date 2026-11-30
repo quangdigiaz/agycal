@@ -95,6 +95,7 @@
 		max_active_bookings: 1,
 		limit_per_day: 0, limit_per_week: 0, limit_per_month: 0, limit_per_year: 0,
 		limit_per_member: false,
+		sms_confirmation: false, sms_reminders: false,
 		price_cents: 0, currency: 'usd',
 	});
 
@@ -359,6 +360,8 @@
 				limit_per_month: et.limit_per_month ?? 0,
 				limit_per_year: et.limit_per_year ?? 0,
 				limit_per_member: et.limit_per_member ?? false,
+				sms_confirmation: et.sms_confirmation ?? false,
+				sms_reminders: et.sms_reminders ?? false,
 				price_cents: et.price_cents ?? 0,
 				currency: et.currency ?? 'usd',
 			};
@@ -430,6 +433,8 @@
 				limit_per_month: Number(form.limit_per_month) || 0,
 				limit_per_year: Number(form.limit_per_year) || 0,
 				limit_per_member: !!form.limit_per_member,
+				sms_confirmation: !!form.sms_confirmation,
+				sms_reminders: !!form.sms_reminders,
 				price_cents: Math.max(0, Math.round(Number(priceMajor) * 100)) || 0,
 				currency: form.currency.trim().toLowerCase() || 'usd',
 				routing_mode: routingMode,
@@ -984,6 +989,25 @@
 						<span class="block text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.limitPerMemberHint')}</span>
 					</span>
 				</label>
+
+				<!-- SMS notifications (P5): need a provider in /v1/settings/sms -->
+				<div class="mt-4 border-t pt-4 space-y-2">
+					<p class="text-sm font-medium">{$t('eventTypeEditor.scheduling.smsTitle')}</p>
+					<label class="flex items-start gap-2 text-sm">
+						<input type="checkbox" class="mt-0.5 h-4 w-4 rounded border-input" bind:checked={form.sms_confirmation} />
+						<span>
+							{$t('eventTypeEditor.scheduling.smsConfirmation')}
+							<span class="block text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.smsHint')}</span>
+						</span>
+					</label>
+					<label class="flex items-start gap-2 text-sm">
+						<input type="checkbox" class="mt-0.5 h-4 w-4 rounded border-input" bind:checked={form.sms_reminders} />
+						<span>
+							{$t('eventTypeEditor.scheduling.smsReminders')}
+							<span class="block text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.smsHint')}</span>
+						</span>
+					</label>
+				</div>
 			</div>
 
 			<!-- Shared resources (rooms/chairs) -->

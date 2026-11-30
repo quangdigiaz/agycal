@@ -147,7 +147,8 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 		  subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 		  price_cents, currency, invite_delivery, display_order,
 		  requires_confirmation, pending_blocks_slot, request_expiry_minutes,
-		  limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member)
+		  limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member,
+		  sms_confirmation, sms_reminders)
 		SELECT
 		  ?, user_id, team_id, ?, name, description,
 		  duration_minutes, slot_interval_minutes,
@@ -160,7 +161,8 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 		  subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 		  price_cents, currency, invite_delivery, display_order,
 		  requires_confirmation, pending_blocks_slot, request_expiry_minutes,
-		  limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member
+		  limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member,
+		  sms_confirmation, sms_reminders
 		FROM event_types WHERE id = ?`, newID, newSlug, srcID); err != nil {
 		h.logger.ErrorContext(r.Context(), "duplicate event type: copy row", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

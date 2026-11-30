@@ -1760,7 +1760,11 @@
       "limitPerMonth": "Per month",
       "limitPerYear": "Per year",
       "limitPerMember": "Count per host (across all their events)",
-      "limitPerMemberHint": "On: each host's bookings count toward the cap, whichever event type they came from — e.g. a doctor sees at most N patients a day."
+      "limitPerMemberHint": "On: each host's bookings count toward the cap, whichever event type they came from — e.g. a doctor sees at most N patients a day.",
+      "smsTitle": "SMS notifications",
+      "smsConfirmation": "Text the booker when the booking is confirmed",
+      "smsReminders": "Text the booker at each reminder time",
+      "smsHint": "Needs an SMS provider configured in Settings and a phone number on the booking."
     },
     "hosts": {
       "intro": "Who can host this event, and how meetings are staffed.",

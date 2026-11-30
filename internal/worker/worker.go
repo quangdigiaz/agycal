@@ -16,6 +16,8 @@ import (
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/netutil"
+	"github.com/calnode/calnode/internal/sms"
+	"github.com/calnode/calnode/internal/uid"
 	"github.com/calnode/calnode/internal/webhook"
 )
 
@@ -302,6 +304,8 @@ func (w *Worker) processJob(ctx context.Context, typ, payload string) error {
 		return w.deliverWebhook(ctx, payload)
 	case "reminder.send":
 		return w.sendReminder(ctx, payload)
+	case "sms.send":
+		return w.sendSMS(ctx, payload)
 	default:
 		return fmt.Errorf("worker: unknown job type %q", typ)
 	}
@@ -394,6 +398,122 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 		return fmt.Errorf("worker: reminder: send: %w", err)
 	}
 	return nil
+}
+
+// loadSMSConfig reads the SMS provider settings off the single server_settings
+// row (migration 00079). Missing columns never happen — the migration adds them
+// with defaults — so scan errors are real failures.
+func (w *Worker) loadSMSConfig(ctx context.Context) (sms.Config, int, error) {
+	var c sms.Config
+	var dailyLimit int
+	err := w.db.QueryRowContext(ctx, `
+		SELECT sms_provider, sms_webhook_url, sms_twilio_sid, sms_twilio_token,
+		       sms_twilio_from, sms_daily_limit
+		FROM server_settings WHERE id = 1`).
+		Scan(&c.Provider, &c.WebhookURL, &c.TwilioSID, &c.TwilioToken,
+			&c.TwilioFrom, &dailyLimit)
+	return c, dailyLimit, err
+}
+
+// smsSegmentsSentToday sums billed segments logged during the current UTC day —
+// the unit calrs-style daily limits count in.
+func (w *Worker) smsSegmentsSentToday(ctx context.Context, now time.Time) (int, error) {
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.AddDate(0, 0, 1)
+	var total sql.NullInt64
+	err := w.db.QueryRowContext(ctx, `
+		SELECT SUM(segments) FROM sms_log
+		WHERE status = 'sent' AND created_at >= ? AND created_at < ?`,
+		dayStart.Format(time.RFC3339Nano), dayEnd.Format(time.RFC3339Nano)).Scan(&total)
+	return int(total.Int64), err
+}
+
+// sendSMS handles an sms.send job: text the booking's organizer attendee on
+// confirmation or at a reminder time (migration 00079). A job that finds no
+// phone, a disabled provider, or an exhausted daily segment cap is logged in
+// sms_log as 'skipped' and finishes quietly — it must not retry forever.
+func (w *Worker) sendSMS(ctx context.Context, payload string) error {
+	var p struct {
+		BookingID   string `json:"booking_id"`
+		Kind        string `json:"kind"` // "confirmation" | "reminder"
+		HoursBefore int    `json:"hours_before,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(payload), &p); err != nil {
+		return fmt.Errorf("worker: sms: parse payload: %w", err)
+	}
+
+	cfg, dailyLimit, err := w.loadSMSConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("worker: sms: load config: %w", err)
+	}
+	if !cfg.Enabled() {
+		return nil // provider off — nothing was ever supposed to send
+	}
+
+	var status, startAt, etName, phone, orgName string
+	err = w.db.QueryRowContext(ctx, `
+		SELECT b.status, b.start_at, et.name,
+		       COALESCE(a.phone, ''), a.name
+		FROM bookings b
+		JOIN event_types et ON et.id = b.event_type_id
+		JOIN booking_attendees a ON a.booking_id = b.id AND a.is_organizer = 1
+		WHERE b.id = ?`, p.BookingID).
+		Scan(&status, &startAt, &etName, &phone, &orgName)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("worker: sms: load booking: %w", err)
+	}
+	if status != "confirmed" {
+		return nil
+	}
+	if !sms.ValidPhone(phone) {
+		w.logSMS(ctx, p.BookingID, phone, "", 0, cfg.Provider, "skipped", "no valid phone")
+		return nil
+	}
+
+	start, err := time.Parse(time.RFC3339Nano, startAt)
+	if err != nil {
+		return fmt.Errorf("worker: sms: parse start_at %q: %w", startAt, err)
+	}
+	var body string
+	if p.Kind == "reminder" {
+		body = fmt.Sprintf("Reminder: %s starts %s", etName,
+			start.UTC().Format("2006-01-02 15:04 UTC"))
+	} else {
+		body = fmt.Sprintf("Booked: %s on %s", etName,
+			start.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+
+	segments := sms.Segments(body)
+	if dailyLimit > 0 {
+		used, err := w.smsSegmentsSentToday(ctx, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("worker: sms: count daily segments: %w", err)
+		}
+		if used+segments > dailyLimit {
+			w.logSMS(ctx, p.BookingID, phone, body, segments, cfg.Provider, "skipped", "daily segment limit reached")
+			return nil
+		}
+	}
+
+	sendErr := sms.New(cfg, w.logger).Send(ctx, phone, body, p.BookingID, p.Kind)
+	if sendErr != nil {
+		w.logSMS(ctx, p.BookingID, phone, body, segments, cfg.Provider, "failed", sendErr.Error())
+		return fmt.Errorf("worker: sms: send: %w", sendErr)
+	}
+	w.logSMS(ctx, p.BookingID, phone, body, segments, cfg.Provider, "sent", "")
+	return nil
+}
+
+func (w *Worker) logSMS(ctx context.Context, bookingID, to, body string, segments int, provider, status, errMsg string) {
+	if _, err := w.db.ExecContext(ctx, `
+		INSERT INTO sms_log (id, booking_id, to_phone, body, segments, provider, status, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		uid.New(), bookingID, to, body, segments, provider, status, errMsg); err != nil {
+		w.logger.ErrorContext(ctx, "worker: sms: write sms_log", "error", err)
+	}
 }
 
 // enqueueReminderWebhook raises booking.reminder for the reminder being sent. It runs
@@ -635,4 +755,3 @@ func (w *Worker) expireRequestSideEffects(ctx context.Context, bookingID, hostID
 		w.logger.Error("worker: expire pending requests: mail", "error", err, "booking_id", bookingID)
 	}
 }
-

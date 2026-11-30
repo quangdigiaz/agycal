@@ -87,6 +87,9 @@ type Attendee struct {
 	// once and stored — see internal/db/migrations/00051_booking_attendee_locale.sql for why
 	// this can't be reconstructed later. Empty defaults to English at the DB layer.
 	Locale string
+	// Phone is the attendee's optional SMS number (migration 00079); empty means
+	// no SMS is attempted for them.
+	Phone string
 }
 
 // Answer is a booker's response to a custom event-type question.

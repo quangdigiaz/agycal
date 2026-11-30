@@ -259,9 +259,9 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		locale = "en"
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO booking_attendees (id, booking_id, name, email, iana_timezone, is_organizer, locale)
-		VALUES (?, ?, ?, ?, ?, 1, ?)`,
-		uid.New(), bookingID, p.Organizer.Name, p.Organizer.Email, tz, locale)
+		INSERT INTO booking_attendees (id, booking_id, name, email, iana_timezone, is_organizer, locale, phone)
+		VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+		uid.New(), bookingID, p.Organizer.Name, p.Organizer.Email, tz, locale, p.Organizer.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("booking: insert attendee: %w", err)
 	}

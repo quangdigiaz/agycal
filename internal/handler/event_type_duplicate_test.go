@@ -634,6 +634,8 @@ func TestDuplicateEventType_handlesEveryEventTypeColumn(t *testing.T) {
 		"limit_per_month":        true,
 		"limit_per_year":         true,
 		"limit_per_member":       true,
+		"sms_confirmation":       true,
+		"sms_reminders":          true,
 	}
 	// Deliberately not inherited, with the reason.
 	notInherited := map[string]string{
