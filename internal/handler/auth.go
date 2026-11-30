@@ -62,6 +62,8 @@ func (u AuthUser) Role() string {
 // (no session fallback) to prevent confused-deputy attacks.
 func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Protected responses (including auth failures) must not enter shared or browser caches.
+		w.Header().Set("Cache-Control", "no-store")
 		// --- API key path ---
 		if key := extractAPIKey(r); key != "" {
 			hash := hashAPIKey(key)
