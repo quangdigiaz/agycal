@@ -221,6 +221,13 @@ body {
           <label for="f-phone">{{call .T "phone_call_number"}}</label>
           <input id="f-phone" name="phone" type="tel" maxlength="40" autocomplete="tel">
         </div>
+        {{else if .SmsOptIn}}
+        {{/* Only when no phone field renders — a phone-call number already doubles
+             as the SMS contact server-side. */}}
+        <div class="field">
+          <label for="f-sms-phone">{{call .T "sms_phone_number"}}</label>
+          <input id="f-sms-phone" name="sms_phone" type="tel" maxlength="40" autocomplete="tel">
+        </div>
         {{end}}
         {{range .Questions}}
         <div class="field" data-qid="{{.ID}}" data-required="{{if .Required}}true{{else}}false{{end}}">
@@ -733,6 +740,7 @@ body {
           name: form.name.value.trim(),
           email: form.email.value.trim(),
           phone: form.elements.phone?.value.trim() || "",
+          sms_phone: form.elements.sms_phone?.value.trim() || "",
           timezone: TZ,
           language: LOCALE,
           hp_extra: form.hp_extra.value,

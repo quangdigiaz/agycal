@@ -628,6 +628,12 @@
         form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'phone-call-number', html: esc(t(this.i18n, 'phone_outbound_number')) + ' <span class="required-star">*</span>' }), phone]));
       } else if (this.info.allow_phone_call) {
         form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'phone-call-number', text: t(this.i18n, 'phone_call_number') }), phone]));
+      } else if (this.info.sms_opt_in) {
+        // No phone field rendered: a phone-call number already doubles as the SMS
+        // contact server-side, so the SMS input only appears on its own. Mirrors
+        // the SmsOptIn branch in book.html.
+        var smsPhone = el('input', { type: 'tel', maxlength: '40', autocomplete: 'tel', id: 'sms-phone-number' });
+        form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'sms-phone-number', text: t(this.i18n, 'sms_phone_number') }), smsPhone]));
       }
       var qInputs = [];
       this.questions.forEach(function (q) {
@@ -675,7 +681,7 @@
         });
         fetch(BASE + '/v1/bookings', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event_type_slug: self.slug, start_at: slot.start, name: name.value.trim(), email: email.value.trim().toLowerCase(), phone: phone.value.trim(), timezone: TZ, language: self.locale, hp_extra: hp.value, answers: answers }),
+          body: JSON.stringify({ event_type_slug: self.slug, start_at: slot.start, name: name.value.trim(), email: email.value.trim().toLowerCase(), phone: phone.value.trim(), sms_phone: (typeof smsPhone !== 'undefined' ? smsPhone.value.trim() : ''), timezone: TZ, language: self.locale, hp_extra: hp.value, answers: answers }),
         }).then(function (r) {
           return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
         }).then(function (res) {

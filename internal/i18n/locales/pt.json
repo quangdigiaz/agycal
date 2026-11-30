@@ -162,6 +162,7 @@
   "time_afternoon": "Tarde",
   "time_evening": "Noite",
   "phone_call_number": "Telefone (opcional, para uma chamada)",
+  "sms_phone_number": "Telefone (opcional, para notificações por SMS)",
   "calendar_degraded_notice": "Não foi possível carregar algumas informações da agenda, por isso a disponibilidade pode estar incompleta.",
 
   "directory_book": "Reservar",

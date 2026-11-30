@@ -162,6 +162,7 @@
   "time_afternoon": "Pomeriggio",
   "time_evening": "Sera",
   "phone_call_number": "Telefono (facoltativo, per una chiamata)",
+  "sms_phone_number": "Telefono (facoltativo, per gli aggiornamenti SMS)",
   "calendar_degraded_notice": "Non è stato possibile caricare alcune informazioni del calendario, quindi la disponibilità potrebbe essere incompleta.",
 
   "directory_book": "Prenota",

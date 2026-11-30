@@ -48,6 +48,10 @@ type bookPageData struct {
 	// PhoneRequired is the "we'll call you" location: the same phone field, but required,
 	// because the attendee's number is the only way the host can reach them.
 	PhoneRequired    bool
+	// SmsOptIn shows the optional "number for SMS updates" field when the event
+	// type texts confirmations or reminders (migration 00079). Hidden when the
+	// phone field already renders — that number doubles as the SMS contact.
+	SmsOptIn         bool
 	AccentColor      string
 	AccentForeground string
 	Slug             string
@@ -352,17 +356,19 @@ func (h *Handler) PublicEventType(w http.ResponseWriter, r *http.Request) {
 		durMins, maxDays, minNotice, priceCents    int
 		msgGreeting                                sql.NullString
 		allowPhoneCall                             bool
+		smsConfirmation, smsReminders              bool
 		accentColor                                string
 	)
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT et.id, et.name, COALESCE(et.description, ''),
 		       et.duration_minutes, et.location_type, COALESCE(et.location_value, ''),
 		       et.max_future_days, et.min_notice_minutes, et.routing_mode, u.name, COALESCE(u.avatar_url, ''),
-		       et.price_cents, et.currency, et.msg_greeting, et.allow_phone_call, u.booking_accent
+		       et.price_cents, et.currency, et.msg_greeting, et.allow_phone_call,
+		       et.sms_confirmation, et.sms_reminders, u.booking_accent
 		FROM event_types et
 		JOIN users u ON u.id = et.user_id
 		WHERE et.slug = ? AND et.is_active = 1 AND et.is_public = 1`,
-		slug).Scan(&etID, &name, &description, &durMins, &locType, &locValue, &maxDays, &minNotice, &routingMode, &hostName, &avatarURL, &priceCents, &currency, &msgGreeting, &allowPhoneCall, &accentColor)
+		slug).Scan(&etID, &name, &description, &durMins, &locType, &locValue, &maxDays, &minNotice, &routingMode, &hostName, &avatarURL, &priceCents, &currency, &msgGreeting, &allowPhoneCall, &smsConfirmation, &smsReminders, &accentColor)
 	if errors.Is(err, sql.ErrNoRows) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
@@ -426,6 +432,10 @@ func (h *Handler) PublicEventType(w http.ResponseWriter, r *http.Request) {
 		"location_type":             locType,
 		"allow_phone_call":          allowPhoneCall && onlineMeetingLocation(locType),
 		"phone_required":            locType == phoneOutboundLocation,
+		// sms_opt_in tells embed clients the event type texts the booker, so they
+		// can show an optional "number for SMS" field (they may not reuse `phone`,
+		// which selects the phone-call location).
+		"sms_opt_in":                smsConfirmation || smsReminders,
 		"booking_accent":            accentColor,
 		"booking_accent_foreground": accentForeground(accentColor),
 		"location_label":            locationLabel(locType, locValue, loc),
@@ -471,17 +481,19 @@ func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 		currency       string
 		msgGreeting    sql.NullString
 		allowPhoneCall bool
+		smsOptIn       bool
 		accentColor    string
 	)
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT et.id, et.name, COALESCE(et.description, ''),
 		       et.duration_minutes, et.location_type, COALESCE(et.location_value, ''),
 		       et.max_future_days, et.min_notice_minutes, et.routing_mode, u.name, COALESCE(u.avatar_url, ''),
-		       et.price_cents, et.currency, et.msg_greeting, et.allow_phone_call, u.booking_accent
+		       et.price_cents, et.currency, et.msg_greeting, et.allow_phone_call,
+		       (et.sms_confirmation OR et.sms_reminders), u.booking_accent
 		FROM event_types et
 		JOIN users u ON u.id = et.user_id
 		WHERE et.slug = ? AND et.is_active = 1 AND et.is_public = 1`,
-		slug).Scan(&etID, &name, &description, &durMins, &locType, &locValue, &maxDays, &minNotice, &routingMode, &hostName, &avatarURL, &priceCents, &currency, &msgGreeting, &allowPhoneCall, &accentColor)
+		slug).Scan(&etID, &name, &description, &durMins, &locType, &locValue, &maxDays, &minNotice, &routingMode, &hostName, &avatarURL, &priceCents, &currency, &msgGreeting, &allowPhoneCall, &smsOptIn, &accentColor)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "Page not found", http.StatusNotFound)
@@ -546,6 +558,7 @@ func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 	data := bookPageData{
 		PhoneChoice:         allowPhoneCall && onlineMeetingLocation(locType),
 		PhoneRequired:       locType == phoneOutboundLocation,
+		SmsOptIn:            smsOptIn,
 		AccentColor:         accentColor,
 		AccentForeground:    accentForeground(accentColor),
 		Slug:                slug,

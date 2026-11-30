@@ -162,6 +162,7 @@
   "time_afternoon": "Nachmittag",
   "time_evening": "Abend",
   "phone_call_number": "Telefonnummer (optional, für einen Anruf)",
+  "sms_phone_number": "Telefonnummer (optional, für SMS-Benachrichtigungen)",
   "calendar_degraded_notice": "Einige Kalenderinformationen konnten nicht geladen werden, daher ist die Verfügbarkeit möglicherweise unvollständig.",
 
   "directory_book": "Buchen",

@@ -809,6 +809,10 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		Name          string `json:"name"`
 		Email         string `json:"email"`
 		Phone         string `json:"phone"`
+		// SmsPhone is the number to text confirmations/reminders to (migration
+		// 00079). Separate from Phone on purpose: Phone selects a phone-call
+		// location upstream, while SmsPhone is delivery-only.
+		SmsPhone      string `json:"sms_phone"`
 		Timezone      string `json:"timezone"`
 		// Language is the resolved page locale code (e.g. "es") the client already knows —
 		// sent explicitly rather than re-derived from Accept-Language/cookie server-side,
@@ -954,6 +958,16 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	// Resolve candidate hosts by routing mode: rotation hosts for round-robin,
 	// required hosts otherwise. Archived hosts are excluded by resolveEventTypeHosts.
 	req.Phone = strings.TrimSpace(req.Phone)
+	smsPhone := strings.TrimSpace(req.SmsPhone)
+	if smsPhone != "" && (len(smsPhone) > 40 || !validPhone(smsPhone)) {
+		h.writeError(w, http.StatusBadRequest, "invalid telephone number")
+		return
+	}
+	if smsPhone == "" {
+		// The number a booker typed for a phone-call location doubles as the SMS
+		// contact when they didn't give a separate one.
+		smsPhone = req.Phone
+	}
 	switch {
 	case et.LocationType == phoneOutboundLocation:
 		// The host calls the attendee, so the number is required. A missing or invalid one
@@ -1025,7 +1039,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		Organizer: booking.Attendee{
 			Name:         req.Name,
 			Email:        req.Email,
-			Phone:        req.Phone,
+			Phone:        smsPhone,
 			IANATimezone: req.Timezone,
 			Locale:       i18n.Resolve("", req.Language).Code,
 		},
