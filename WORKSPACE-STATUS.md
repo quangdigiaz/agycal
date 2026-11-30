@@ -6,6 +6,16 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (khuya — P2 resources/rooms DONE, verify thật trên Instabox):**
+port tính năng thứ hai theo `_tasks/plans/2026-11-30_resources.md`. Migration
+00076 (`resources`, `event_type_resources`, `booking_resources`); claim resource
+trong cùng tx `Create` → pool cạn trả `ErrDoubleBooked`; slots chặn khi TOÀN pool
+hết chỗ (capacity + multi-resource); CRUD `/v1/resources` owner-scoped;
+`resource_ids` trên event type (reject resource không sở hữu → 400). 7 unit test
+xanh + Docker verify thật (commit `0030315`): conflict resource-thuần → 409,
+bump capacity → 201, slots `[]` khi pool cạn, release sau cancel → 201.
+**Còn mở:** UI admin chưa có màn resources (API đủ); tiếp theo P3 limits/rules.
+
 **2026-11-30 (khuya — P1 host approval đã code + unit test PASS):** port tính
 năng đầu tiên theo plan `_tasks/plans/2026-11-30_host-approval.md` (research:
 `_tasks/research/2026-11-30_calrs-feature-gap.md`). Migration 00074 thêm

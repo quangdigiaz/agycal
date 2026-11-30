@@ -4,7 +4,7 @@
 
 **Research ref**: [`../research/2026-11-30_calrs-feature-gap.md`](../research/2026-11-30_calrs-feature-gap.md)
 **Ngày tạo**: 2026-11-30
-**Trạng thái**: In Progress
+**Trạng thái**: DONE
 
 
 ## 1. Mục tiêu
