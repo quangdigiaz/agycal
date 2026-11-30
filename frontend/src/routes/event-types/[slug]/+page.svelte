@@ -3,7 +3,7 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { base } from '$app/paths';
-	import { api, type EventType, type EventTypeHost, type TeamMember, type Team, type CalendarStatus, type ZoomStatus } from '$lib/api';
+	import { api, type EventType, type EventTypeHost, type TeamMember, type Team, type CalendarStatus, type ZoomStatus, type SharedResource } from '$lib/api';
 	import { currentUser } from '$lib/stores';
 	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -296,6 +296,12 @@
 		{ value: 168, label: $t('eventTypeEditor.reminders.option.168h') },
 	]);
 	let reminders = $state<number[]>([]);
+	// Shared resources (rooms/chairs) — the pool this event consumes.
+	let allResources = $state<SharedResource[]>([]);
+	let resourceIds = $state<string[]>([]);
+	let newResName = $state('');
+	let newResCap = $state(1);
+	let creatingRes = $state(false);
 	let msg_confirmation = $state('');
 	let msg_cancellation = $state('');
 	let msg_reschedule = $state('');
@@ -349,6 +355,7 @@
 			};
 			priceMajor = ((et.price_cents ?? 0) / 100).toFixed(2);
 			reminders = et.reminders ?? [];
+			resourceIds = et.resource_ids ?? [];
 			if (et.routing_mode === 'round_robin') { hostScope = 'people'; staffing = 'rotate'; }
 			else if (et.routing_mode === 'collective') { hostScope = 'people'; staffing = 'together'; }
 			else { hostScope = 'me'; }
@@ -412,6 +419,7 @@
 				routing_mode: routingMode,
 				rr_strategy: rrStrategy,
 				reminders,
+				resource_ids: resourceIds,
 				// Not `|| null`: this form always saves the whole page state, so a blanked
 				// field must send '' to actually clear it. The API treats null as "leave
 				// unchanged" (for partial-PATCH callers), which would silently keep the old
@@ -521,7 +529,34 @@
 			loadMembers();
 			loadTeams();
 		}
+		loadResources();
 	});
+
+	async function loadResources() {
+		try {
+			const res = await api.get<{ resources: SharedResource[] }>('/v1/resources');
+			allResources = res.resources ?? [];
+		} catch {
+			allResources = [];
+		}
+	}
+
+	async function createResource() {
+		const name = newResName.trim();
+		if (!name) return;
+		creatingRes = true;
+		try {
+			const r = await api.post<SharedResource>('/v1/resources', {
+				name, capacity: Math.max(1, Number(newResCap) || 1),
+			});
+			allResources = [...allResources, r];
+			resourceIds = [...resourceIds, r.id];
+			newResName = '';
+			newResCap = 1;
+		} finally {
+			creatingRes = false;
+		}
+	}
 
 </script>
 
@@ -900,6 +935,40 @@
 					<Label for="et-max-active">{$t('eventTypeEditor.scheduling.maxActive')}</Label>
 					<Input id="et-max-active" type="number" min="0" bind:value={form.max_active_bookings} />
 					<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.maxActiveHint')}</p>
+				</div>
+			</div>
+
+			<!-- Shared resources (rooms/chairs) -->
+			<div class="mt-5 space-y-1.5">
+				<p class="text-sm font-medium">{$t('eventTypeEditor.scheduling.resources')}</p>
+				<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.resourcesHint')}</p>
+				{#if allResources.length === 0}
+					<p class="text-xs text-muted-foreground italic">{$t('eventTypeEditor.scheduling.resourcesEmpty')}</p>
+				{:else}
+					<div class="mt-2 space-y-1.5">
+						{#each allResources as r}
+							<label class="flex items-center gap-2 text-sm">
+								<input
+									type="checkbox"
+									class="h-4 w-4 rounded border-input"
+									checked={resourceIds.includes(r.id)}
+									onchange={(e) => {
+										const on = (e.currentTarget as HTMLInputElement).checked;
+										resourceIds = on ? [...resourceIds, r.id] : resourceIds.filter((id) => id !== r.id);
+									}}
+								/>
+								<span>{r.name}</span>
+								<span class="text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.resourceCapLabel')} {r.capacity}</span>
+							</label>
+						{/each}
+					</div>
+				{/if}
+				<div class="mt-2 flex items-center gap-2">
+					<Input class="flex-1" placeholder={$t('eventTypeEditor.scheduling.resourceNew')} bind:value={newResName} />
+					<Input class="w-20" type="number" min="1" title={$t('eventTypeEditor.scheduling.resourceCapacity')} bind:value={newResCap} />
+					<Button type="button" variant="outline" size="sm" disabled={creatingRes || !newResName.trim()} onclick={createResource}>
+						{$t('eventTypeEditor.scheduling.resourceAdd')}
+					</Button>
 				</div>
 			</div>
 		</div>

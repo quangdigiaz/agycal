@@ -68,6 +68,9 @@ export type EventType = {
 	/** Overrides the conversational assistant's opening chat line; unset = built-in translated default. */
 	msg_greeting?: string;
 	reminders: number[]; // hours_before values
+	/** Shared-resource pool (rooms/chairs). A booking claims one unit from a
+	 *  linked resource that still has capacity for the window. */
+	resource_ids?: string[];
 	routing_mode: 'fixed' | 'round_robin' | 'collective';
 	rr_strategy: 'even' | 'soonest' | 'priority';
 	/** True when archived — hidden from the default list, is_active forced off. Reversible. */
@@ -81,6 +84,16 @@ export type EventType = {
 	/** Owner identity, returned when the viewer is not the owner. */
 	owner_name?: string;
 	owner_email?: string;
+};
+
+/** A bookable shared resource — a room, chair, or machine (migration 00076). */
+export type SharedResource = {
+	id: string;
+	name: string;
+	description?: string;
+	capacity: number;
+	owner_id?: string;
+	created_at: string;
 };
 
 export type EventTypeHost = {

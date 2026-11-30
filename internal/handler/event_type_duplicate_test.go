@@ -38,6 +38,7 @@ type duplicateResponse struct {
 	PriceCents          int     `json:"price_cents"`
 	Currency            string  `json:"currency"`
 	Reminders           []int   `json:"reminders"`
+	ResourceIDs         []string `json:"resource_ids"`
 }
 
 // duplicate POSTs /v1/event-types/{slug}/duplicate and returns the recorder.
@@ -103,6 +104,12 @@ func seedRichEventType(t *testing.T, database *sql.DB, ownerID, memberID string)
 
 	mustExec(t, database, `INSERT INTO event_type_reminders (id, event_type_id, hours_before) VALUES ('r1', 'src', 24)`)
 	mustExec(t, database, `INSERT INTO event_type_reminders (id, event_type_id, hours_before) VALUES ('r2', 'src', 2)`)
+
+	// A shared resource link (migration 00076) — the copy keeps the same rooms.
+	mustExec(t, database,
+		`INSERT INTO resources (id, user_id, name, capacity) VALUES ('res1', ?, 'Room A', 1)`, ownerID)
+	mustExec(t, database,
+		`INSERT INTO event_type_resources (event_type_id, resource_id) VALUES ('src', 'res1')`)
 
 	// A booking on the source, to prove history is not copied.
 	mustExec(t, database, `
@@ -328,6 +335,19 @@ func TestDuplicateEventType_copiesTheRowAndEveryChildDataset(t *testing.T) {
 	}
 	if reminderCount != 2 {
 		t.Errorf("copied reminders: got %d; want 2", reminderCount)
+	}
+
+	// ── resource links ────────────────────────────────────────────────────────
+	if len(got.ResourceIDs) != 1 || got.ResourceIDs[0] != "res1" {
+		t.Errorf("resource_ids in the response: got %v; want [res1]", got.ResourceIDs)
+	}
+	var resCount int
+	if err := database.QueryRow(
+		`SELECT COUNT(*) FROM event_type_resources WHERE event_type_id = ?`, got.ID).Scan(&resCount); err != nil {
+		t.Fatalf("count copied resource links: %v", err)
+	}
+	if resCount != 1 {
+		t.Errorf("copied resource links: got %d; want 1", resCount)
 	}
 
 	// ── bookings are NOT copied ───────────────────────────────────────────────

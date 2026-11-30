@@ -62,7 +62,8 @@ type eventTypeChildren struct {
 	questions []questionCopy
 	hosts     []hostCopy
 	rules     []availabilityRuleCopy
-	reminders []int // hours_before
+	reminders []int      // hours_before
+	resources []string  // resource_ids — same owner keeps the same rooms
 }
 
 // DuplicateEventType handles POST /v1/event-types/{slug}/duplicate.
@@ -186,6 +187,11 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.loadReminders(r.Context(), newID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "duplicate event type: load reminders", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := h.loadResources(r.Context(), newID, et); err != nil {
+		h.logger.ErrorContext(r.Context(), "duplicate event type: load resources", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -314,6 +320,24 @@ func loadEventTypeChildren(ctx context.Context, tx *sql.Tx, srcID string) (*even
 		return nil, err
 	}
 
+	resRows, err := tx.QueryContext(ctx, `
+		SELECT resource_id FROM event_type_resources WHERE event_type_id = ?`, srcID)
+	if err != nil {
+		return nil, err
+	}
+	for resRows.Next() {
+		var rid string
+		if err := resRows.Scan(&rid); err != nil {
+			resRows.Close() // #nosec G104
+			return nil, err
+		}
+		c.resources = append(c.resources, rid)
+	}
+	resRows.Close() // #nosec G104
+	if err := resRows.Err(); err != nil {
+		return nil, err
+	}
+
 	return &c, nil
 }
 
@@ -350,6 +374,13 @@ func insertEventTypeChildren(ctx context.Context, tx *sql.Tx, newID string, c *e
 			INSERT INTO event_type_reminders (id, event_type_id, hours_before)
 			VALUES (?, ?, ?)`, uid.New(), newID, hb); err != nil {
 			return fmt.Errorf("copy reminder: %w", err)
+		}
+	}
+	for _, rid := range c.resources {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO event_type_resources (event_type_id, resource_id)
+			VALUES (?, ?)`, newID, rid); err != nil {
+			return fmt.Errorf("copy resource link: %w", err)
 		}
 	}
 	return nil
