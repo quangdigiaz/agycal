@@ -6,6 +6,18 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P3b watcher teams DONE + README viết lại, verify thật trên
+Instabox):** migration 00078 `event_type_watchers`. Watcher thấy booking của ET
+trong `GET /v1/bookings` (predicate `ViewerID` mở rộng), nhận mail kiểu host
+(không ICS) khi booking tạo/pending — bỏ qua watcher đã là host để tránh gửi
+kép. `POST /v1/bookings/{id}/claim`: watcher nhận ghế host; `watcher_ids` trên
+ET create/patch/response + duplicate copy; UI admin block "Watchers" tab Hosts
+(en+fr). Unit test `watchers_test.go` xanh; full suite booking 6.1s + handler
+50.2s xanh; vite build OK. Docker verify thật (`agycal-watch`:3006, commit
+`9a5ae97`): ET watcher_ids echo → book 201 → watcher key list thấy booking →
+claim 200 → claim lại 409 → host claim 403. **P3 đóng trọn.** Còn mở: P5 SMS /
+P6 host-only notes / P7 troubleshooter / P8 `vi.json` (D8).
+
 **2026-11-30 (khuya — P3a frequency limits DONE, verify thật trên Instabox):**
 port theo `_tasks/plans/2026-11-30_frequency-limits.md`. Migration 00077:
 `event_types.limit_per_day/week/month/year` (NULL = không giới hạn) +

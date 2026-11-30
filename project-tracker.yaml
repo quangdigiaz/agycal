@@ -86,3 +86,19 @@ phases:
       booking 201 → cùng ngày 422 → ngày sau 201, slots [] đúng ngày cạn.
       Còn mở: P3b watcher teams; sau đó P5 SMS / P6 host-only notes /
       P7 availability troubleshooter / P8 vi.json.
+
+  - id: phase-6-port-watchers
+    name: "Phase 6 — Port P3b: watcher teams (clean-room từ spec calrs)"
+    status: done
+    priority: p0
+    notes: >
+      Migration 00078 event_type_watchers. Watcher thấy booking của ET trong
+      list (ViewerID mở rộng), nhận mail kiểu host không ICS khi
+      tạo/pending/approve/decline (bỏ watcher trùng host để khỏi gửi kép).
+      POST /v1/bookings/{id}/claim: watcher nhận ghế host. watcher_ids trên ET
+      CRUD + duplicate copy + UI tab Hosts (en+fr). Unit test xanh; full suite
+      booking 6.1s + handler 50.2s; Docker verify thật Instabox
+      (agycal-watch:3006, commit 9a5ae97): watcher_ids echo → book 201 →
+      watcher list thấy booking → claim 200 → lại 409 → host claim 403.
+      README.md viết lại chuyên nghiệp cùng đợt. Còn mở: P5 SMS / P6
+      host-only notes / P7 troubleshooter / P8 vi.json.
