@@ -49,6 +49,10 @@ type managePageData struct {
 	MaxFutureDays   int
 	DurationMinutes int
 	CurrentStartISO string // RFC3339 for JS
+	// GuestNote is the booker's own message (migration 00080) — echoed back so
+	// they can see what they wrote. The host's private host_note never reaches
+	// this page.
+	GuestNote       string
 	OrganizerTZ     string
 	Status          string // "confirmed" or "cancelled"
 	TokenInvalid    bool   // token not found or expired
@@ -159,6 +163,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		MaxFutureDays:    maxDays,
 		DurationMinutes:  durMins,
 		CurrentStartISO:  b.StartAt.UTC().Format(time.RFC3339),
+		GuestNote:        b.GuestNote,
 		OrganizerTZ:      orgTZ,
 		Status:           b.Status,
 	}

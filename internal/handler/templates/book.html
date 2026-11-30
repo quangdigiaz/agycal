@@ -253,6 +253,10 @@ body {
           {{end}}
         </div>
         {{end}}
+        <div class="field">
+          <label for="f-note">{{call .T "guest_note_label"}}</label>
+          <textarea id="f-note" name="note" rows="3" maxlength="4000"></textarea>
+        </div>
         <p id="form-error" class="form-error" role="alert"></p>
         <button type="submit" id="submit-btn" class="btn-primary">{{call .T "confirm_booking"}}</button>
       </form>
@@ -741,6 +745,7 @@ body {
           email: form.email.value.trim(),
           phone: form.elements.phone?.value.trim() || "",
           sms_phone: form.elements.sms_phone?.value.trim() || "",
+          note: form.elements.note?.value.trim() || "",
           timezone: TZ,
           language: LOCALE,
           hp_extra: form.hp_extra.value,

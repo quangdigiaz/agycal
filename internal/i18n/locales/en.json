@@ -178,6 +178,7 @@
   "time_evening": "Evening",
   "phone_call_number": "Phone number (optional, for a phone call)",
   "sms_phone_number": "Phone number (optional, for SMS updates)",
+  "guest_note_label": "Anything you'd like the host to know? (optional)",
   "phone_outbound_number": "Your phone number (we'll call you)",
   "err_phone_required": "Please enter your phone number so we can call you.",
   "calendar_degraded_notice": "Some calendar information couldn't be loaded, so availability may be incomplete.",

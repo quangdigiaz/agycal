@@ -164,6 +164,7 @@
   "time_evening": "Wieczór",
   "phone_call_number": "Numer telefonu (opcjonalnie, w przypadku rozmowy telefonicznej)",
   "sms_phone_number": "Numer telefonu (opcjonalnie, do powiadomień SMS)",
+  "guest_note_label": "Chcesz coś przekazać gospodarzowi? (opcjonalnie)",
   "phone_outbound_number": "Twój numer telefonu (zadzwonimy do Ciebie)",
   "err_phone_required": "Podaj numer telefonu, abyśmy mogli do Ciebie zadzwonić.",
   "calendar_degraded_notice": "Nie udało się załadować części danych kalendarza, dlatego informacje o dostępności mogą być niepełne.",

@@ -579,7 +579,7 @@ func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*book
 // no parallel code path. Errors are raw (errEventTypeNotFound, *answerError,
 // booking.ErrDoubleBooked, booking.ErrBookingLimitReached, errNoHostAvailable) for callers to
 // map to their own protocol.
-func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt time.Time, organizer booking.Attendee, rawAnswers []booking.Answer) (*booking.Booking, error) {
+func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt time.Time, organizer booking.Attendee, rawAnswers []booking.Answer, guestNote string) (*booking.Booking, error) {
 	// Both callers take the address from something they do not control — an LLM's
 	// extraction from booker chat, or an MCP client's tool arguments — so it is checked
 	// here, once, rather than in each of them. (The REST handler does not come through
@@ -647,6 +647,7 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 		LocationType:        et.LocationType,
 		Organizer:           organizer,
 		Answers:             answers,
+		GuestNote:           guestNote,
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		Limits:              et.Limits,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
@@ -719,6 +720,14 @@ type bookingJSON struct {
 	// ResourceNames lists the shared resources (rooms/chairs, migration 00076)
 	// this booking claimed — display-only; the booking row stays the truth.
 	ResourceNames []string `json:"resource_names,omitempty"`
+	// GuestNote is the booker's own message (migration 00080) — shown wherever
+	// the booking is shown, including the booker's manage page.
+	GuestNote string `json:"guest_note,omitempty"`
+	// HostNote is the host's private remark (migration 00080). toBookingJSON
+	// deliberately never sets it: that builder is shared with public surfaces
+	// (booking GET, manage page, MCP). Only authed host views populate it —
+	// currently ListBookings and the PATCH note response.
+	HostNote string `json:"host_note,omitempty"`
 }
 
 // hostBrief is an assigned host's identity for the booking-confirmation screen.
@@ -742,6 +751,7 @@ func toBookingJSON(b *booking.Booking) bookingJSON {
 		CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:          b.UpdatedAt.UTC().Format(time.RFC3339),
 		InviteDelivery:     b.InviteDelivery,
+		GuestNote:          b.GuestNote,
 	}
 	if b.ApprovalState != "" && b.ApprovalState != booking.ApprovalNone {
 		j.ApprovalState = b.ApprovalState
@@ -813,6 +823,10 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		// 00079). Separate from Phone on purpose: Phone selects a phone-call
 		// location upstream, while SmsPhone is delivery-only.
 		SmsPhone      string `json:"sms_phone"`
+		// Note is the booker's free-text message to the host (guest_note,
+		// migration 00080). Distinct from intake answers: it isn't a configured
+		// question, and it is visible wherever the booking itself is visible.
+		Note          string `json:"note"`
 		Timezone      string `json:"timezone"`
 		// Language is the resolved page locale code (e.g. "es") the client already knows —
 		// sent explicitly rather than re-derived from Accept-Language/cookie server-side,
@@ -968,6 +982,11 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		// contact when they didn't give a separate one.
 		smsPhone = req.Phone
 	}
+	guestNote := strings.TrimSpace(req.Note)
+	if len(guestNote) > 4000 {
+		h.writeError(w, http.StatusBadRequest, "note is too long (max 4000 characters)")
+		return
+	}
 	switch {
 	case et.LocationType == phoneOutboundLocation:
 		// The host calls the attendee, so the number is required. A missing or invalid one
@@ -1044,6 +1063,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 			Locale:       i18n.Resolve("", req.Language).Code,
 		},
 		Answers:             answers,
+		GuestNote:           guestNote,
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		Limits:              et.Limits,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
@@ -1913,6 +1933,38 @@ func (h *Handler) dispatchBookingDeclined(b *booking.Booking, reason string) {
 	}
 }
 
+// UpdateBookingNote handles PATCH /v1/bookings/{id}/note — writes the host's
+// private note (migration 00080). Host-scoped like reschedule: a non-host
+// caller gets 404 so the endpoint doesn't confirm a booking exists.
+func (h *Handler) UpdateBookingNote(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	id := r.PathValue("id")
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	note := strings.TrimSpace(req.Note)
+	if len(note) > 4000 {
+		h.writeError(w, http.StatusBadRequest, "note is too long (max 4000 characters)")
+		return
+	}
+	if err := h.bookingSvc.SetHostNote(r.Context(), user.ID, id, note); err != nil {
+		if errors.Is(err, booking.ErrNotFound) {
+			h.writeError(w, http.StatusNotFound, "booking not found")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "update booking note", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, map[string]string{"host_note": note})
+}
+
 func (h *Handler) GetBooking(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	b, err := h.bookingSvc.Get(r.Context(), id)
@@ -2096,6 +2148,10 @@ func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking
 	for i := range bookings {
 		items[i] = toBookingJSON(&bookings[i])
 		items[i].Attendees = []attendeeJSON{} // ensure non-null in JSON
+		// This is the authed list: hosts (and watchers) are the only readers, so
+		// the private host note is safe to include here — unlike toBookingJSON's
+		// shared output (public GET, manage page, MCP).
+		items[i].HostNote = bookings[i].HostNote
 		idxByID[bookings[i].ID] = i
 	}
 	if len(items) == 0 {

@@ -10,6 +10,7 @@
 	import * as Select from '$lib/components/ui/select';
 	import { DatePicker } from '$lib/components/ui/date-picker';
 	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
+	import { Textarea } from '$lib/components/ui/textarea';
 
 	let items: Booking[] = $state([]);
 	let loading = $state(true);
@@ -62,9 +63,30 @@
 	let answersCache: Record<string, AnswerItem[]> = $state({});
 	let answersLoading: Record<string, boolean> = $state({});
 
-	async function toggleExpand(id: string) {
+	// Host private notes: draft per booking + save state.
+	let noteDraft: Record<string, string> = $state({});
+	let noteSaving: Record<string, boolean> = $state({});
+	let noteError: Record<string, string> = $state({});
+
+	async function saveHostNote(b: Booking) {
+		noteSaving[b.id] = true;
+		noteError[b.id] = '';
+		try {
+			const res = await api.patch<{ host_note: string }>(`/v1/bookings/${b.id}/note`, {
+				note: noteDraft[b.id] ?? ''
+			});
+			b.host_note = res.host_note;
+		} catch (e) {
+			noteError[b.id] = e instanceof Error ? e.message : String(e);
+		}
+		noteSaving[b.id] = false;
+	}
+
+	async function toggleExpand(b: Booking) {
+		const id = b.id;
 		if (expandedId === id) { expandedId = null; return; }
 		expandedId = id;
+		if (noteDraft[id] === undefined) noteDraft[id] = b.host_note ?? '';
 		if (answersCache[id] === undefined) {
 			answersLoading[id] = true;
 			try {
@@ -508,7 +530,7 @@
 									<Tooltip.Root>
 										<Tooltip.Trigger
 											class={buttonVariants({ variant: 'ghost', size: 'icon' })}
-											onclick={() => toggleExpand(b.id)}
+											onclick={() => toggleExpand(b)}
 											aria-expanded={expandedId === b.id}
 										>
 											<svg
@@ -620,6 +642,25 @@
 												</div>
 											{/each}
 										</dl>
+									{/if}
+									{#if b.guest_note}
+										<p class="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{$t('bookings.notes.guestTitle')}</p>
+										<p class="mb-3 whitespace-pre-wrap text-sm text-muted-foreground">{b.guest_note}</p>
+									{/if}
+									<p class="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{$t('bookings.notes.hostTitle')}</p>
+									<div class="flex items-start gap-2">
+										<Textarea
+											bind:value={noteDraft[b.id]}
+											rows={2}
+											placeholder={$t('bookings.notes.hostPlaceholder')}
+											class="max-w-xl text-sm"
+										/>
+										<Button variant="outline" size="sm" disabled={noteSaving[b.id]} onclick={() => saveHostNote(b)}>
+											{noteSaving[b.id] ? $t('common.saving') : $t('common.save')}
+										</Button>
+									</div>
+									{#if noteError[b.id]}
+										<p class="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{noteError[b.id]}</p>
 									{/if}
 								</div>
 							</td>

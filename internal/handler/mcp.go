@@ -374,6 +374,7 @@ type createBookingIn struct {
 	AttendeeEmail string      `json:"attendee_email"`
 	Timezone      string      `json:"timezone,omitempty" jsonschema:"attendee IANA timezone; defaults to UTC"`
 	Answers       []mcpAnswer `json:"answers,omitempty" jsonschema:"answers to the event type's intake questions, if any are required"`
+	Note          string      `json:"note,omitempty" jsonschema:"optional message from the attendee to the host, stored as the booking's guest note"`
 }
 
 func (h *Handler) mcpCreateBooking(ctx context.Context, _ *mcp.CallToolRequest, in createBookingIn) (*mcp.CallToolResult, bookingJSON, error) {
@@ -398,7 +399,7 @@ func (h *Handler) mcpCreateBooking(ctx context.Context, _ *mcp.CallToolRequest, 
 	// Locale intentionally left unset (defaults to English at the DB layer) — an MCP
 	// caller is an agent/automation, not a browser with a resolved page locale.
 	b, err := h.createBookingForSlug(ctx, in.EventTypeID, startAt,
-		booking.Attendee{Name: in.AttendeeName, Email: in.AttendeeEmail, IANATimezone: tz}, raw)
+		booking.Attendee{Name: in.AttendeeName, Email: in.AttendeeEmail, IANATimezone: tz}, raw, in.Note)
 	if err != nil {
 		switch {
 		case errors.Is(err, errCalendarUnavailable):

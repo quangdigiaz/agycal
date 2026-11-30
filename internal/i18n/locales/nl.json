@@ -163,6 +163,7 @@
   "time_evening": "Avond",
   "phone_call_number": "Telefoonnummer (optioneel, voor een telefoongesprek)",
   "sms_phone_number": "Telefoonnummer (optioneel, voor sms-meldingen)",
+  "guest_note_label": "Wil je iets doorgeven aan de host? (optioneel)",
   "calendar_degraded_notice": "Sommige agendagegevens konden niet worden geladen, dus de beschikbaarheid is mogelijk onvolledig.",
 
   "directory_book": "Boeken",

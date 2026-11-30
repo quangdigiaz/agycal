@@ -203,6 +203,11 @@
 			"empty": "Aucune réponse de formulaire pour cette réservation.",
 			"loading": "Chargement…"
 		},
+		"notes": {
+			"guestTitle": "Note de l'invité",
+			"hostTitle": "Note privée (hôtes uniquement)",
+			"hostPlaceholder": "Seuls les hôtes voient cette note…"
+		},
 		"reschedule": {
 			"title": "Reprogrammer — {name}",
 			"newDate": "Nouvelle date",

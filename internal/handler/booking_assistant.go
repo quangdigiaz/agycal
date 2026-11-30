@@ -340,6 +340,7 @@ func (h *Handler) assistantTools() []llm.Tool {
 						"slot_start": map[string]any{"type": "string", "description": "exact slot start (RFC3339) from find_available_slots"},
 						"name":       map[string]any{"type": "string"},
 						"email":      map[string]any{"type": "string"},
+						"note":       map[string]any{"type": "string", "description": "optional message from the visitor to the host"},
 						"answers": map[string]any{
 							"type":        "array",
 							"description": "answers to intake questions",
@@ -395,6 +396,7 @@ func (h *Handler) runAssistantTool(ctx context.Context, slug, tz, lang, name, ar
 	case "book":
 		var args struct {
 			SlotStart string `json:"slot_start"`
+			Note      string `json:"note"`
 			Name      string `json:"name"`
 			Email     string `json:"email"`
 			Answers   []struct {
@@ -417,7 +419,7 @@ func (h *Handler) runAssistantTool(ctx context.Context, slug, tz, lang, name, ar
 			raw[i] = booking.Answer{QuestionID: a.QuestionID, Value: a.Value}
 		}
 		b, err := h.createBookingForSlug(ctx, slug, startAt,
-			booking.Attendee{Name: args.Name, Email: args.Email, IANATimezone: tz, Locale: lang}, raw)
+			booking.Attendee{Name: args.Name, Email: args.Email, IANATimezone: tz, Locale: lang}, raw, args.Note)
 		if err != nil {
 			return "error: " + assistantBookError(err), nil
 		}

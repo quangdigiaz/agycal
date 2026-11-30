@@ -142,6 +142,10 @@ export type Booking = {
 	rsvp_status?: 'accepted' | 'declined' | 'tentative';
 	/** Who sent the booker's calendar invite, fixed when the booking was made. */
 	invite_delivery?: 'calendar' | 'calnode' | 'none';
+	/** The booker's own message written at booking time. */
+	guest_note?: string;
+	/** The host's private note — present only on authed host surfaces. */
+	host_note?: string;
 };
 
 export type APIKey = {

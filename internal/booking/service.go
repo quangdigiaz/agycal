@@ -218,10 +218,10 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO bookings
 		  (id, event_type_id, host_id, start_at, end_at, status, location_value, location_type,
-		   invite_delivery, approval_state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)`,
+		   invite_delivery, approval_state, guest_note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?)`,
 		bookingID, p.EventTypeID, chosenHost, startStr, endStr, p.LocationValue, p.LocationType,
-		inviteDelivery, approvalState, now, now)
+		inviteDelivery, approvalState, p.GuestNote, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
@@ -292,6 +292,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
+		GuestNote:      p.GuestNote,
 		CreatedAt:      nowT,
 		UpdatedAt:      nowT,
 	}, nil
@@ -373,7 +374,8 @@ const bookingColumns = `id, event_type_id, host_id, start_at, end_at, status,
 	       COALESCE(cancellation_reason, ''), COALESCE(location_value, ''),
 	       created_at, updated_at,
 	       payment_status, amount_paid_cents, amount_paid_currency, location_type,
-	       confirm_failed, invite_delivery, approval_state`
+	       confirm_failed, invite_delivery, approval_state,
+	       COALESCE(guest_note, ''), COALESCE(host_note, '')`
 
 // hostBusy reports whether hostID has any non-cancelled booking overlapping
 // [start, end) — the double-booking invariant every write path (Create, Reschedule,
@@ -779,6 +781,7 @@ func scanBooking(s scanner) (*Booking, error) {
 		&createdStr, &updatedStr,
 		&b.PaymentStatus, &b.AmountPaidCents, &b.AmountPaidCurrency, &b.LocationType,
 		&confirmFailed, &b.InviteDelivery, &b.ApprovalState,
+		&b.GuestNote, &b.HostNote,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -888,6 +891,27 @@ func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
 			return ErrHostAlreadyAssigned
 		}
 		return fmt.Errorf("booking: claim insert: %w", err)
+	}
+	return nil
+}
+
+// SetHostNote writes the host's private note on a booking (migration 00080).
+// userID must be one of the booking's hosts (booking_hosts, not just the
+// primary) — admins who are not on the booking are deliberately not exempted;
+// the empty-userID convention from SetApproval does not apply here because a
+// host note with no host caller makes no sense.
+func (s *Service) SetHostNote(ctx context.Context, userID, bookingID, note string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE bookings SET host_note = ?, updated_at = ?
+		WHERE id = ? AND EXISTS (
+			SELECT 1 FROM booking_hosts bh
+			WHERE bh.booking_id = bookings.id AND bh.user_id = ?)`,
+		note, time.Now().UTC().Format(time.RFC3339Nano), bookingID, userID)
+	if err != nil {
+		return fmt.Errorf("booking: set host note: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

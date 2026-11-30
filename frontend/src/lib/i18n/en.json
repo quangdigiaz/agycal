@@ -203,6 +203,11 @@
       "empty": "No intake responses for this booking.",
       "loading": "Loading…"
     },
+    "notes": {
+      "guestTitle": "Note from guest",
+      "hostTitle": "Private note (hosts only)",
+      "hostPlaceholder": "Only hosts can see this note…"
+    },
     "reschedule": {
       "title": "Reschedule — {name}",
       "newDate": "New date",

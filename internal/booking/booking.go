@@ -76,6 +76,13 @@ type Booking struct {
 	// InviteDelivery is who sent this booking's invite (InviteByCalendar/InviteByCalnode/
 	// InviteByNone), fixed at creation; reschedule, cancel and reassign follow it.
 	InviteDelivery string
+	// GuestNote is the booker's own message written at booking time (migration
+	// 00080) — safe to show the booker back and to hosts.
+	GuestNote string
+	// HostNote is the host's private remark on the booking (migration 00080).
+	// It must never leave authed host surfaces: not the public booking GET, not
+	// the manage page, not MCP/assistant output.
+	HostNote string
 }
 
 // Attendee is a participant in a booking (the person who made the booking).
@@ -147,6 +154,8 @@ type CreateParams struct {
 	// Limits caps how many bookings may START inside the UTC calendar windows
 	// containing StartAt (migration 00077). The zero value imposes no caps.
 	Limits FrequencyLimits
+	// GuestNote is the booker's optional message stored verbatim (migration 00080).
+	GuestNote string
 }
 
 // FrequencyLimits are the event type's booking-frequency caps. Each window is

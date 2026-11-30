@@ -657,6 +657,10 @@
         form.appendChild(field);
         qInputs.push({ q: q, inp: inp });
       });
+      // Free-text message to the host (guest_note) — mirrors the always-rendered
+      // optional textarea in book.html.
+      var guestNote = el('textarea', { rows: '3', maxlength: '4000', id: 'guest-note' });
+      form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'guest-note', text: t(this.i18n, 'guest_note_label') }), guestNote]));
       var errBox = el('p', { class: 'form-error' });
       var cta = el('button', { class: 'btn-primary', type: 'submit', text: t(this.i18n, 'confirm_booking') });
       form.appendChild(errBox); form.appendChild(cta);
@@ -681,7 +685,7 @@
         });
         fetch(BASE + '/v1/bookings', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event_type_slug: self.slug, start_at: slot.start, name: name.value.trim(), email: email.value.trim().toLowerCase(), phone: phone.value.trim(), sms_phone: (typeof smsPhone !== 'undefined' ? smsPhone.value.trim() : ''), timezone: TZ, language: self.locale, hp_extra: hp.value, answers: answers }),
+          body: JSON.stringify({ event_type_slug: self.slug, start_at: slot.start, name: name.value.trim(), email: email.value.trim().toLowerCase(), phone: phone.value.trim(), sms_phone: (typeof smsPhone !== 'undefined' ? smsPhone.value.trim() : ''), note: guestNote.value.trim(), timezone: TZ, language: self.locale, hp_extra: hp.value, answers: answers }),
         }).then(function (r) {
           return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
         }).then(function (res) {
