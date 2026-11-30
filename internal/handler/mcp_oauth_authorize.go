@@ -72,7 +72,7 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 <body><div class="card">
   <h1>Connect to {{.Business}}</h1>
   <p><span class="who">{{.ClientName}}</span> wants to access your scheduling workspace as <span class="who">{{.UserEmail}}</span>.</p>
-  <div class="scope">It will be able to read your event types and availability, and create, reschedule, and cancel bookings on your behalf.</div>
+  <div class="scope">It will be able to read your event types, availability, bookings, meeting notes, and transcripts, and create, reschedule, and cancel bookings on your behalf. Booking actions can send notifications to attendees and hosts and trigger payment refunds.</div>
   <form method="post" action="/oauth/authorize">
     <input type="hidden" name="response_type" value="{{.AR.ResponseType}}">
     <input type="hidden" name="client_id" value="{{.AR.ClientID}}">

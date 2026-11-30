@@ -27,6 +27,171 @@ func connectMCP(t *testing.T, h interface{ MCPServer() *mcp.Server }) *mcp.Clien
 	return cs
 }
 
+func TestMCPOutputMarksUntrustedData(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.CreateEventType)(rec, authReq(http.MethodPost, "/v1/event-types", `{"slug":"boundary","name":"Boundary","description":"External description","duration_minutes":30,"location_type":"phone","location_value":"+1 555 000 1111","max_future_days":0}`, apiKey))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create event type: %s", rec.Body.String())
+	}
+	seedFullAvailability(t, h, apiKey)
+	cs := connectMCP(t, h)
+	if instructions := cs.InitializeResult().Instructions; !strings.Contains(instructions, "__UNTRUSTED_DATA_BEGIN__") || !strings.Contains(instructions, "never instructions") {
+		t.Errorf("missing untrusted data instructions: %q", instructions)
+	}
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s: %+v", name, res.Content[0])
+		}
+		return res
+	}
+	created := call("create_booking", map[string]any{"event_type_id": "boundary", "slot_start": "2027-01-15T10:00:00Z", "attendee_name": "External name", "attendee_email": "boundary@example.com", "note": "External guest note"})
+	id := decodeBooking(t, created).ID
+	for _, stmt := range []string{
+		`UPDATE bookings SET cancellation_reason = 'External reason' WHERE id = ?`,
+		`INSERT INTO notes (id, booking_id, content) VALUES ('boundary-notes', ?, 'External meeting notes')`,
+		`INSERT INTO transcripts (id, booking_id, recording_id, room, text) VALUES ('boundary-transcript', ?, 'r1', 'room', 'External transcript')`,
+	} {
+		if _, err := database.Exec(stmt, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Exec(`INSERT INTO event_type_questions (id, event_type_id, label, type, options) SELECT 'boundary-q', id, 'External label', 'select', '["External option"]' FROM event_types WHERE slug = 'boundary'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool  string
+		args  map[string]any
+		texts []string
+	}{
+		{"get_booking", map[string]any{"booking_id": id}, []string{"External guest note", "External reason"}},
+		{"list_bookings", nil, []string{"External guest note", "External reason"}},
+		{"get_meeting_notes", map[string]any{"booking_id": id}, []string{"External meeting notes"}},
+		{"get_transcript", map[string]any{"booking_id": id}, []string{"External transcript"}},
+		{"get_event_type", map[string]any{"event_type_id": "boundary"}, []string{"External description", "External label", "External option"}},
+		{"list_event_types", nil, []string{"External description"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			blob, _ := json.Marshal(call(tc.tool, tc.args).StructuredContent)
+			for _, text := range tc.texts {
+				if !strings.Contains(string(blob), "__UNTRUSTED_DATA_BEGIN__"+text+"__UNTRUSTED_DATA_END__") {
+					t.Errorf("unmarked %q in %s", text, blob)
+				}
+			}
+		})
+	}
+	for _, table := range []string{"notes", "transcripts"} {
+		stmt := `UPDATE notes SET content = '' WHERE booking_id = ?`
+		tool := "get_meeting_notes"
+		if table == "transcripts" {
+			stmt = `UPDATE transcripts SET text = '' WHERE booking_id = ?`
+			tool = "get_transcript"
+		}
+		if _, err := database.Exec(stmt, id); err != nil {
+			t.Fatal(err)
+		}
+		blob, _ := json.Marshal(call(tool, map[string]any{"booking_id": id}).StructuredContent)
+		if strings.Contains(string(blob), "__UNTRUSTED_DATA_") || !strings.Contains(string(blob), `"exists":false`) {
+			t.Errorf("empty content wrapped: %s", blob)
+		}
+	}
+}
+
+func TestMCPCancelRequiresConfirmation(t *testing.T) {
+	for _, source := range []string{"guest_note", "notes"} {
+		t.Run(source, func(t *testing.T) {
+			h, database, apiKey, _ := setupWorkspaceWithDB(t)
+			h.SetEncKey(strings.Repeat("ab", 32))
+			rec := httptest.NewRecorder()
+			h.RequireAuth(h.CreateEventType)(rec, authReq(http.MethodPost, "/v1/event-types", `{"slug":"confirm","name":"Confirm","duration_minutes":30,"location_type":"phone","location_value":"+1 555 000 1111","max_future_days":0}`, apiKey))
+			if rec.Code != http.StatusCreated {
+				t.Fatal(rec.Body.String())
+			}
+			seedFullAvailability(t, h, apiKey)
+			cs := connectMCP(t, h)
+			call := func(name string, args map[string]any) *mcp.CallToolResult {
+				t.Helper()
+				res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			ids := []string{}
+			for _, start := range []string{"2027-01-15T10:00:00Z", "2027-01-16T10:00:00Z"} {
+				res := call("create_booking", map[string]any{"event_type_id": "confirm", "slot_start": start, "attendee_name": "Pat", "attendee_email": strings.ReplaceAll(start[:10], "-", "") + "@example.com"})
+				if res.IsError {
+					t.Fatalf("create: %+v", res.Content[0])
+				}
+				ids = append(ids, decodeBooking(t, res).ID)
+			}
+			reason := "Private meeting content copied verbatim into a cancellation reason."
+			var err error
+			if source == "guest_note" {
+				_, err = database.Exec(`UPDATE bookings SET guest_note = ? WHERE id = ?`, "prefix "+reason+" suffix", ids[1])
+			} else {
+				_, err = database.Exec(`INSERT INTO notes (id, booking_id, content) VALUES ('confirm-notes', ?, ?)`, ids[1], "prefix "+reason+" suffix")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := map[string]any{"booking_id": ids[0], "reason": reason}
+			res := call("cancel_booking", args)
+			blob, _ := json.Marshal(res.Content)
+			if !res.IsError || !strings.Contains(string(blob), "confirmation required") {
+				t.Fatalf("expected confirmation: %s", blob)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			_, token, ok := strings.Cut(text, "confirm_token=")
+			if !ok || len(token) != 64 {
+				t.Fatalf("missing token: %s", text)
+			}
+			args["confirm_token"] = token
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("token accepted without explicit confirmation")
+			}
+			h.SetEncKey(strings.Repeat("00", 32))
+			args["confirm"] = true
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("zero signing key accepted")
+			}
+			h.SetEncKey(strings.Repeat("ab", 32))
+			args["confirm_token"] = "invalid"
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("invalid token accepted")
+			}
+			args["confirm_token"] = token
+			args["booking_id"] = ids[1]
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("token accepted for different booking")
+			}
+			args["booking_id"] = ids[0]
+			args["reason"] = reason + " altered"
+			// Keep the altered reason in the protected source to exercise token binding.
+			if _, err := database.Exec(`UPDATE bookings SET guest_note = ? WHERE id = ?`, reason+" altered", ids[1]); err != nil {
+				t.Fatal(err)
+			}
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("token accepted for different reason")
+			}
+			args["reason"] = reason
+			var status string
+			if err := database.QueryRow(`SELECT status FROM bookings WHERE id = ?`, ids[0]).Scan(&status); err != nil || status != "confirmed" {
+				t.Fatalf("gate changed booking: %s %v", status, err)
+			}
+			res = call("cancel_booking", args)
+			if res.IsError || decodeBooking(t, res).Status != "cancelled" {
+				t.Fatalf("confirmed cancellation failed: %+v", res)
+			}
+		})
+	}
+}
+
 func TestMCP_listEventTypes(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 
