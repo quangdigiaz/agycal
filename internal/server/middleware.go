@@ -81,7 +81,10 @@ func Recover(logger *slog.Logger, next http.Handler) http.Handler {
 					"request_id", reqID,
 					"method", r.Method,
 					"path", redactTokenPaths(r.URL.Path),
-					"panic", fmt.Sprintf("%v", v),
+					// Log the panic TYPE, never the value: a panic value is routinely
+					// built from request-derived data (headers, bodies, secrets a
+					// handler was holding) and the log is a drain, not a trace.
+					"panic_type", fmt.Sprintf("%T", v),
 					"stack", string(debug.Stack()),
 				)
 				w.Header().Set("Content-Type", "application/json")
@@ -280,7 +283,9 @@ func (rl *rateLimiter) cleanup() {
 
 // FrameAncestors returns middleware that sets `Content-Security-Policy:
 // frame-ancestors <origins>` on the responses it wraps, so an operator can embed the
-// admin SPA in their own console. An empty list is a pass-through.
+// admin SPA in their own console. An empty list defaults to `frame-ancestors 'self'` —
+// an unconfigured admin SPA must still not be clickjackable — while configured origins
+// widen (never replace) nothing implicitly: FRAME_ANCESTORS lists who may embed.
 //
 // ⛔ Scoped to the admin SPA on purpose, and it must stay that way. The public booking
 // pages set `frame-ancestors 'none'` plus `X-Frame-Options: DENY` in their own handlers
@@ -294,14 +299,9 @@ func (rl *rateLimiter) cleanup() {
 // it could carry here is `SAMEORIGIN`, which every browser that reads it would apply
 // INSTEAD of honouring the CSP, breaking the embedding this exists to enable. Every
 // browser that can frame anything today supports frame-ancestors.
-//
-// ⚠️ With the list empty the wrapped handler sends no frame header at all, which is what
-// /admin/ has always sent: this middleware does not add a default deny, because that
-// would be a behaviour change smuggled in on an opt-in setting. See
-// TestAdminSPA_sendsNoFrameHeadersWhenUnset, which pins it.
 func FrameAncestors(origins []string) func(http.Handler) http.Handler {
 	if len(origins) == 0 {
-		return func(next http.Handler) http.Handler { return next }
+		origins = []string{"'self'"}
 	}
 	policy := "frame-ancestors " + strings.Join(origins, " ")
 	return func(next http.Handler) http.Handler {

@@ -339,8 +339,10 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("GET /readyz", h.Readyz)
 	mux.HandleFunc("GET /version", h.Version)
 
-	// Bootstrap — public, once-only
-	mux.HandleFunc("POST /v1/setup", h.Setup)
+	// Bootstrap — public, once-only. Rate-limited anyway: it is unauthenticated and
+	// its responses reveal whether the instance is already claimed.
+	setupRL := RateLimit(30, time.Minute)
+	mux.HandleFunc("POST /v1/setup", setupRL(h.Setup))
 
 	// Auth status (public — drives login page rendering).
 	mux.HandleFunc("GET /v1/auth/status", h.AuthStatus)
@@ -388,8 +390,11 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", h.OAuthAuthServerMetadata)
 	oauthRegRL := RateLimit(20, time.Minute)
 	mux.HandleFunc("POST /oauth/register", oauthRegRL(h.RegisterOAuthClient))
-	mux.HandleFunc("GET /oauth/authorize", h.AuthorizeMCP)
-	mux.HandleFunc("POST /oauth/authorize", h.AuthorizeMCPDecision)
+	// The interactive consent endpoints are unauthenticated (the gate is the user's
+	// login inside the flow), so cap them like the other public auth surfaces.
+	authorizeRL := RateLimit(30, time.Minute)
+	mux.HandleFunc("GET /oauth/authorize", authorizeRL(h.AuthorizeMCP))
+	mux.HandleFunc("POST /oauth/authorize", authorizeRL(h.AuthorizeMCPDecision))
 	tokenRL := RateLimit(30, time.Minute)
 	mux.HandleFunc("POST /oauth/token", tokenRL(h.TokenMCP))
 
@@ -403,7 +408,10 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("GET /v1/invites", h.RequireAuth(h.ListInvites))
 	mux.HandleFunc("DELETE /v1/invites/{id}", h.RequireAuth(h.RevokeInvite))
 	mux.HandleFunc("POST /v1/invites/{id}/resend", inviteRL(h.RequireAuth(h.ResendInvite)))
-	mux.HandleFunc("GET /v1/invites/{token}", h.GetInvite)
+	// Public token lookup confirms an invite's validity (and returns the invitee
+	// email) — same limiter as the other invite mutations so it isn't a
+	// brute-forceable oracle.
+	mux.HandleFunc("GET /v1/invites/{token}", inviteRL(h.GetInvite))
 	mux.HandleFunc("POST /v1/invites/{token}/claim", inviteRL(h.ClaimInvite))
 
 	// Users
@@ -585,7 +593,10 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 
 	// Google Calendar — connect/callback/status/disconnect
 	mux.HandleFunc("GET /v1/calendar/connect", h.RequireAuth(h.ConnectCalendar))
-	mux.HandleFunc("GET /v1/calendar/callback", h.CalendarCallback)
+	// Public provider-redirect callback — same abuse profile and same limit as
+	// the Zoom callback below (30/min).
+	calCallbackRL := RateLimit(30, time.Minute)
+	mux.HandleFunc("GET /v1/calendar/callback", calCallbackRL(h.CalendarCallback))
 	mux.HandleFunc("POST /v1/calendar/caldav/connect", h.RequireAuth(h.ConnectCalDAV))
 	mux.HandleFunc("GET /v1/calendar/status", h.RequireAuth(h.CalendarStatus))
 	mux.HandleFunc("POST /v1/calendar/connections/{id}/destination", h.RequireAuth(h.SetCalendarDestination))

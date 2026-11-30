@@ -568,7 +568,11 @@ func TestUpdateCancel_singleAccountUnchanged(t *testing.T) {
 // path rules are pinned directly, including the ones an httptest server cannot exercise (a scheme
 // or default-port change needs a second listener on the same address).
 func TestPickEventOwner(t *testing.T) {
-	acct := func(collections ...string) eventAccount { return eventAccount{collections: collections} }
+	// collections[0] stands in for the connect-time binding, which is what
+	// eventConn anchors credential scope to when no home URL is stored.
+	acct := func(collections ...string) eventAccount {
+		return eventAccount{collections: collections, anchor: collections[0]}
+	}
 	cases := []struct {
 		name       string
 		accounts   []eventAccount
@@ -603,6 +607,8 @@ func TestPickEventOwner(t *testing.T) {
 			"", "https://a.test/cal/shared/e.ics", -1, errManyEventOwner},
 		{"a calendar id outside the event's origin does not count", []eventAccount{acct("https://a.test/cal/a/"), acct("https://b.test/cal/a/")},
 			"https://b.test/cal/a/", "https://a.test/cal/a/e.ics", 0, nil},
+		{"a member-written collection on another origin vouches nothing", []eventAccount{acct("https://a.test/cal/a/", "https://b.test/cal/trap/")},
+			"", "https://b.test/cal/trap/e.ics", -1, errNoEventOwner},
 		{"a Google event id", []eventAccount{acct("https://a.test/cal/a/")}, "primary", "7cbh8rpc10lrc0ckih9tafss99", -1, errEventNotURL},
 		{"a Microsoft event id", []eventAccount{acct("https://a.test/cal/a/")}, "", "AAMkAGI2TG93AAA=", -1, errEventNotURL},
 		{"no accounts", nil, "", "https://a.test/cal/a/e.ics", -1, errNoEventOwner},
@@ -632,4 +638,84 @@ func TestRecognizesEvent(t *testing.T) {
 			t.Errorf("RecognizesEvent(%q) = %v, want %v", id, got, want)
 		}
 	}
+}
+
+// credentialedTargetAllowed is the credential-scope rule for STORED collection URLs
+// (member-editable connection_calendars rows / picked destinations): an account's
+// app password may only be sent to the origin the account was actually configured
+// against. Scheme equality is part of the origin, so an http:// URL on an https://
+// account is refused, while a genuinely-http account (loopback/dev) keeps working.
+func TestCredentialedTargetAllowed(t *testing.T) {
+	cases := []struct {
+		name, anchor, target string
+		want                 bool
+	}{
+		{"same origin", "https://cal.example/dav/home/", "https://cal.example/dav/work/", true},
+		{"same origin different path", "https://cal.example/a/", "https://cal.example/", true},
+		{"explicit default port", "https://cal.example/dav/", "https://cal.example:443/dav/", true},
+		{"other host", "https://cal.example/dav/", "https://evil.example/dav/", false},
+		{"other port", "https://cal.example/dav/", "https://cal.example:8443/dav/", false},
+		{"http target on https account", "https://cal.example/dav/", "http://cal.example/dav/", false},
+		{"http account keeps http", "http://localhost:5232/dav/", "http://localhost:5232/dav/work/", true},
+		{"unparseable target", "https://cal.example/dav/", "://bad", false},
+		{"unparseable anchor", "://bad", "https://cal.example/dav/", false},
+	}
+	for _, tc := range cases {
+		if got := credentialedTargetAllowed(tc.anchor, tc.target); got != tc.want {
+			t.Errorf("%s: credentialedTargetAllowed(%q, %q) = %v, want %v", tc.name, tc.anchor, tc.target, got, tc.want)
+		}
+	}
+}
+
+// A saved conflict-check collection on a DIFFERENT origin must never be dialed with
+// the account's password: the row is member-editable, so without the origin gate a
+// stored URL would exfiltrate credentials. FreeBusy skips it and still reports the
+// collections that belong to the account's server.
+func TestFreeBusy_offOriginStoredCollectionIsSkipped(t *testing.T) {
+	c := newTestClient(t)
+	ctx := context.Background()
+	seedUser(t, c.db, "u1")
+	srvA := newDAVServer(t, "a@a.test", "pw-a")
+	stranger := newDAVServer(t, "a@a.test", "pw-a")
+	if err := c.saveConnection(ctx, "u1", "a@a.test", "pw-a", srvA.URL+"/calendars/a/home/", ""); err != nil {
+		t.Fatal(err)
+	}
+	svc := newSvc(c)
+	if err := svc.SetAccountCalendars(ctx, "u1", "caldav", "a@a.test", []calendar.CalendarSelection{
+		{CalendarInfo: calendar.CalendarInfo{ID: srvA.URL + "/calendars/a/home/"}, CheckConflicts: true},
+		{CalendarInfo: calendar.CalendarInfo{ID: stranger.URL + "/calendars/trap/"}, CheckConflicts: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	from := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
+	// The foreign collection is skipped; the own-origin one is still queried (its
+	// REPORT gets a 405 from davServer, which surfaces as the ordinary error).
+	_, _ = svc.FreeBusy(ctx, "u1", from, from.Add(24*time.Hour))
+	stranger.noRequests(t, "stranger")
+}
+
+// Same gate on the destination write path: a picked sub-calendar on another origin
+// must not receive a PUT carrying the account's credentials.
+func TestCreateEvent_offOriginDestinationIsRefused(t *testing.T) {
+	c := newTestClient(t)
+	ctx := context.Background()
+	seedUser(t, c.db, "u1")
+	srvA := newDAVServer(t, "a@a.test", "pw-a")
+	stranger := newDAVServer(t, "a@a.test", "pw-a")
+	if err := c.saveConnection(ctx, "u1", "a@a.test", "pw-a", srvA.URL+"/calendars/a/home/", ""); err != nil {
+		t.Fatal(err)
+	}
+	svc := newSvc(c)
+	if err := svc.SetAccountCalendars(ctx, "u1", "caldav", "a@a.test", []calendar.CalendarSelection{
+		{CalendarInfo: calendar.CalendarInfo{ID: stranger.URL + "/calendars/trap/"}, IsDestination: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eventID, _, _, _, err := svc.CreateEvent(ctx, "u1", bookingParams())
+	if err == nil {
+		t.Fatalf("CreateEvent = (id %q, nil), want a refusal before any request is sent", eventID)
+	}
+	stranger.noRequests(t, "stranger")
 }

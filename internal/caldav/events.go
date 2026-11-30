@@ -22,6 +22,12 @@ func (c *Client) CreateEvent(ctx context.Context, userID string, p calendar.Crea
 	if err != nil || !ok {
 		return "", "", "", err
 	}
+	// The destination can be a member-picked sub-calendar, i.e. member-editable
+	// data: a URL on another origin (or a cleartext http:// one on an https
+	// account) must never receive this account's app password. Nothing is sent.
+	if !credentialedTargetAllowed(cn.anchor, cn.calURL) {
+		return "", "", "", fmt.Errorf("caldav: stored destination %s is outside the connected account's origin; refusing to send credentials — reconnect the account or pick a calendar on its server", redactURL(cn.calURL))
+	}
 	id := uid.New()
 	resourceURL := joinURL(cn.calURL, id+".ics")
 	ics := buildICS(id, p.Start, p.End, p.Summary, p.Description, p.Location, p.OrganizerName, p.OrganizerEmail, 0)
@@ -115,9 +121,11 @@ func (e unreachableEventError) Is(target error) bool { return target == calendar
 
 // eventAccount is one connected CalDAV account and every collection URL it is known to use: the
 // calendar bound at connect, then any calendars saved for the account in connection_calendars.
+// anchor is the credential-scope origin (see conn.anchor): a stored collection that sits on
+// another origin cannot vouch an event URL for this account's password.
 type eventAccount struct {
-	id, username, pwEnc string
-	collections         []string
+	id, username, pwEnc, anchor string
+	collections                 []string
 }
 
 // eventConn resolves the connection an update or cancel of eventID must authenticate as: the
@@ -132,7 +140,7 @@ type eventAccount struct {
 func (c *Client) eventConn(ctx context.Context, userID, calendarID, eventID string) (conn, bool, error) {
 	var accounts []eventAccount
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id
+		SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id, COALESCE(caldav_home_url,'')
 		FROM calendar_connections
 		WHERE user_id = ? AND provider = 'caldav'`, userID)
 	if err != nil {
@@ -141,9 +149,12 @@ func (c *Client) eventConn(ctx context.Context, userID, calendarID, eventID stri
 	for rows.Next() {
 		var a eventAccount
 		var bound string
-		if err := rows.Scan(&a.id, &a.username, &a.pwEnc, &bound); err != nil {
+		if err := rows.Scan(&a.id, &a.username, &a.pwEnc, &bound, &a.anchor); err != nil {
 			rows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
 			return conn{}, false, fmt.Errorf("caldav: scan connection: %w", err)
+		}
+		if a.anchor == "" {
+			a.anchor = bound // pre-home-url rows anchor on the connect-time binding
 		}
 		a.collections = []string{bound}
 		accounts = append(accounts, a)
@@ -218,7 +229,10 @@ func pickEventOwner(accounts []eventAccount, calendarID, eventID string) (int, e
 		held, exact, depth := false, false, -1
 		for _, raw := range a.collections {
 			col, ok := parseDAVURL(raw)
-			if !ok || !col.contains(ev) {
+			if !ok || !credentialedTargetAllowed(a.anchor, raw) || !col.contains(ev) {
+				// The credential gate matters here too: an event "inside" a
+				// member-written collection on another origin would otherwise be
+				// dialed with this account's password attached.
 				continue
 			}
 			held = true
@@ -276,12 +290,28 @@ func (d davURL) sameCollection(o davURL) bool {
 	return d.sameOrigin(o) && strings.TrimRight(d.path, "/") == strings.TrimRight(o.path, "/")
 }
 
+// credentialedTargetAllowed reports whether the account's Basic credentials may be
+// sent to rawTarget. The anchor is a server-written URL from the connection row —
+// the discovered calendar home, or the collection bound at connect — because the
+// stored collection URLs being checked are member-editable (connection_calendars
+// rows and picked sub-calendars) and can point anywhere, including http:// or a
+// different origin entirely, which would dial the app password out to whoever
+// wrote the row. The rule is strict origin equality (scheme+host+port): an
+// http:// target on an https:// account is refused, while an account that is
+// itself http:// (loopback/self-hosted dev servers) keeps working.
+func credentialedTargetAllowed(anchor, rawTarget string) bool {
+	a, okA := parseDAVURL(anchor)
+	t, okT := parseDAVURL(rawTarget)
+	return okA && okT && a.sameOrigin(t)
+}
+
 // getICS fetches a calendar resource, returning its body, ETag, and HTTP status.
 func (c *Client) getICS(ctx context.Context, rawURL, username, password string) (body, etag string, status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", "", 0, err
 	}
+	req.URL.User = nil // credentials go via the header only; never from URL userinfo
 	req.SetBasicAuth(username, password)
 	req.Header.Set("Accept", "text/calendar")
 	resp, err := c.hc.Do(req)
@@ -303,6 +333,7 @@ func (c *Client) putICS(ctx context.Context, rawURL, username, password, ics, if
 	if err != nil {
 		return 0, nil, err
 	}
+	req.URL.User = nil // same userinfo strip as do() — the header is the only cred path
 	req.SetBasicAuth(username, password)
 	req.Header.Set("Content-Type", "text/calendar; charset=utf-8")
 	if ifNoneMatch != "" {

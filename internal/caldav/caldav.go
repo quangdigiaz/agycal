@@ -141,12 +141,17 @@ type conn struct {
 	username string
 	password string
 	calURL   string
+	// anchor is the credential-scope origin reference: the discovered calendar
+	// home, or the collection bound at connect time when no home was stored.
+	// Unlike stored collection URLs it is never member-editable, so it is the
+	// value credentialedTargetAllowed checks dialed URLs against.
+	anchor string
 }
 
 // loadConn returns ONE matching connection (LIMIT 1), filtered by check_conflicts /
 // is_destination (-1 means "any"). Returns ok=false when none matches.
 func (c *Client) loadConn(ctx context.Context, userID string, checkConflicts, isDestination int) (conn, bool, error) {
-	q := `SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id
+	q := `SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id, COALESCE(caldav_home_url,'')
 	      FROM calendar_connections
 	      WHERE user_id = ? AND provider = 'caldav'`
 	args := []any{userID}
@@ -156,7 +161,7 @@ func (c *Client) loadConn(ctx context.Context, userID string, checkConflicts, is
 
 	var cn conn
 	var pwEnc string
-	switch err := c.db.QueryRowContext(ctx, q, args...).Scan(&cn.id, &cn.username, &pwEnc, &cn.calURL); err {
+	switch err := c.db.QueryRowContext(ctx, q, args...).Scan(&cn.id, &cn.username, &pwEnc, &cn.calURL, &cn.anchor); err {
 	case nil:
 	case sql.ErrNoRows:
 		return conn{}, false, nil
@@ -168,6 +173,11 @@ func (c *Client) loadConn(ctx context.Context, userID string, checkConflicts, is
 		return conn{}, false, fmt.Errorf("caldav: decrypt password: %w", err)
 	}
 	cn.password = string(pw)
+	if cn.anchor == "" {
+		// Rows written before caldav_home_url existed anchor on the collection
+		// bound at connect time — also server-written, never member-editable.
+		cn.anchor = cn.calURL
+	}
 
 	// For CalDAV the "calendar id" IS the collection URL, so picking a different calendar
 	// inside the account is just a different URL to PUT into. Only applies to the write
@@ -184,17 +194,17 @@ func (c *Client) loadConn(ctx context.Context, userID string, checkConflicts, is
 
 func (c *Client) conflictConns(ctx context.Context, userID string) ([]conn, error) {
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id
+		SELECT id, COALESCE(account_email,''), access_token_enc, calendar_id, COALESCE(caldav_home_url,'')
 		FROM calendar_connections
 		WHERE user_id = ? AND provider = 'caldav' AND check_conflicts = 1`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("caldav: load conflict connections: %w", err)
 	}
-	type rowData struct{ id, username, pwEnc, calURL string }
+	type rowData struct{ id, username, pwEnc, calURL, anchor string }
 	var data []rowData
 	for rows.Next() {
 		var d rowData
-		if err := rows.Scan(&d.id, &d.username, &d.pwEnc, &d.calURL); err != nil {
+		if err := rows.Scan(&d.id, &d.username, &d.pwEnc, &d.calURL, &d.anchor); err != nil {
 			rows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
 			return nil, fmt.Errorf("caldav: scan conflict connection: %w", err)
 		}
@@ -210,6 +220,10 @@ func (c *Client) conflictConns(ctx context.Context, userID string) ([]conn, erro
 	// own REPORT below; an empty result means the user deselected the whole account.
 	var conns []conn
 	for _, d := range data {
+		anchor := d.anchor
+		if anchor == "" {
+			anchor = d.calURL // pre-home-url rows: the connect-time binding is the anchor
+		}
 		calIDs, err := calendar.ConflictCalendarIDs(ctx, c.db, "caldav", userID, d.username, d.calURL)
 		if err != nil {
 			return nil, fmt.Errorf("caldav: resolve conflict calendars: %w", err)
@@ -222,7 +236,7 @@ func (c *Client) conflictConns(ctx context.Context, userID string) ([]conn, erro
 			return nil, err
 		}
 		for _, calURL := range calIDs {
-			conns = append(conns, conn{id: d.id, username: d.username, password: string(pw), calURL: calURL})
+			conns = append(conns, conn{id: d.id, username: d.username, password: string(pw), calURL: calURL, anchor: anchor})
 		}
 	}
 	return conns, nil

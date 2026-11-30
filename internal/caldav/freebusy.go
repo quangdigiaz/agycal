@@ -54,7 +54,16 @@ func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time
 }
 
 // freeBusyForConn runs the REPORT against one calendar collection and parses the busy intervals.
+// A stored collection outside the account's own origin is skipped (with a warning), not
+// queried: connection_calendars rows are member-editable, so an off-origin entry would
+// otherwise be dialed with the account password attached. Skipping keeps the remaining
+// collections reporting instead of failing the whole free/busy union on one bad row.
 func (c *Client) freeBusyForConn(ctx context.Context, cn conn, body string) ([]slots.Interval, error) {
+	if !credentialedTargetAllowed(cn.anchor, cn.calURL) {
+		c.logger.Warn("caldav: stored calendar URL is outside the account's origin — skipped, no credentials sent",
+			"connection_id", cn.id, "calendar_url", redactURL(cn.calURL))
+		return nil, nil
+	}
 	status, b, _, err := c.do(ctx, "REPORT", cn.calURL, cn.username, cn.password, "1", body)
 	if err != nil {
 		return nil, err

@@ -23,6 +23,10 @@ func (c *Client) do(ctx context.Context, method, rawURL, username, password, dep
 	if err != nil {
 		return 0, nil, "", err
 	}
+	// Credentials travel via the Authorization header only. A stored URL that
+	// happens to carry userinfo must not send it implicitly, and must not let it
+	// surface inside a *url.Error either.
+	req.URL.User = nil
 	// Credentials go only on requests the caller authenticated: propfind strips
 	// them on cross-origin redirects, so an empty username means "send none".
 	if username != "" {
@@ -64,7 +68,7 @@ func (c *Client) propfind(ctx context.Context, rawURL, username, password, depth
 		if status == http.StatusMovedPermanently || status == http.StatusFound ||
 			status == http.StatusTemporaryRedirect || status == http.StatusPermanentRedirect {
 			if loc == "" {
-				return nil, cur, fmt.Errorf("caldav: redirect without Location from %s", cur)
+				return nil, cur, fmt.Errorf("caldav: redirect without Location from %s", redactURL(cur))
 			}
 			cur = resolveRef(cur, loc)
 			continue
@@ -73,7 +77,7 @@ func (c *Client) propfind(ctx context.Context, rawURL, username, password, depth
 			return nil, cur, fmt.Errorf("caldav: authentication failed (status %d) — check the username and app password", status)
 		}
 		if status != http.StatusMultiStatus && status != http.StatusOK {
-			return nil, cur, fmt.Errorf("caldav: PROPFIND %s returned status %d", cur, status)
+			return nil, cur, fmt.Errorf("caldav: PROPFIND %s returned status %d", redactURL(cur), status)
 		}
 		var ms msMultistatus
 		if err := xml.Unmarshal(b, &ms); err != nil {
@@ -81,7 +85,18 @@ func (c *Client) propfind(ctx context.Context, rawURL, username, password, depth
 		}
 		return &ms, cur, nil
 	}
-	return nil, cur, fmt.Errorf("caldav: too many redirects resolving %s", rawURL)
+	return nil, cur, fmt.Errorf("caldav: too many redirects resolving %s", redactURL(rawURL))
+}
+
+// redactURL renders a URL safe for an error or log string: any embedded
+// userinfo password is masked (url.Redacted) and an unparseable input collapses
+// to a placeholder rather than echoing possibly-credential bytes verbatim.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[unparseable URL]"
+	}
+	return u.Redacted()
 }
 
 // resolveRef resolves a (possibly relative) href against a base request URL, returning an
