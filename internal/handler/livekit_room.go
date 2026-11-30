@@ -119,9 +119,11 @@ func (h *Handler) LiveKitToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Single host: a new host joining (e.g. the owner rejoining) takes over — demote any prior
-	// host so there's never two. The joiner connects fresh as the sole host below.
+	// host so there's never two. The joiner connects fresh as the sole host below; they can't be
+	// promoted-first like ReassignHost's target because they aren't a participant yet, so
+	// demote-then-join is the only ordering available here.
 	if role == "host" {
-		h.demoteOtherHosts(r.Context(), room)
+		h.demoteOtherHosts(r.Context(), room, "")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -164,9 +166,10 @@ func (h *Handler) isBookingHost(ctx context.Context, room, userID string) bool {
 }
 
 // demoteOtherHosts clears the host role from anyone currently marked host in the room (sets
-// their metadata to "attendee"), so a newly-joining host becomes the single host. Best-effort:
+// their metadata to "attendee"), so a newly-joining host becomes the single host. except names
+// an identity to leave alone (the just-promoted target of a host handoff). Best-effort:
 // the room may not exist yet for the first joiner.
-func (h *Handler) demoteOtherHosts(ctx context.Context, room string) {
+func (h *Handler) demoteOtherHosts(ctx context.Context, room, except string) {
 	lk := h.getLiveKit()
 	if lk == nil {
 		return
@@ -176,6 +179,9 @@ func (h *Handler) demoteOtherHosts(ctx context.Context, room string) {
 		return // room not created yet (first participant) — nothing to demote
 	}
 	for _, p := range parts {
+		if p.Identity == except {
+			continue
+		}
 		if p.Metadata == "host" {
 			if err := lk.SetParticipantRole(ctx, room, p.Identity, "attendee"); err != nil {
 				h.logger.WarnContext(ctx, "livekit: demote prior host", "error", err, "identity", p.Identity)
@@ -330,7 +336,9 @@ func (h *Handler) EndRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 // ReassignHost handles POST /v1/livekit/room/reassign-host — makes one participant the single
-// host. It demotes whoever is host now, then promotes the target. This serves three flows:
+// host. It promotes the target FIRST, then demotes every other host — that ordering keeps the
+// room from ever having zero hosts (or a demoted-only host) if a concurrent host action lands
+// mid-handoff; a race can at most leave two hosts briefly. This serves three flows:
 // passing host on leave, transferring host while staying (the caller steps down), and the
 // booking owner reclaiming host (target = the caller's own identity).
 func (h *Handler) ReassignHost(w http.ResponseWriter, r *http.Request) {
@@ -351,11 +359,12 @@ func (h *Handler) ReassignHost(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "identity is required")
 		return
 	}
-	h.demoteOtherHosts(r.Context(), room) // single host: clear the current one first
+	// Promote first, then demote the others (excluding the new host) — see the doc above.
 	if err := h.getLiveKit().SetParticipantRole(r.Context(), room, req.Identity, "host"); err != nil {
 		h.logger.ErrorContext(r.Context(), "livekit: reassign host", "error", err, "room", room)
 		h.writeError(w, http.StatusBadGateway, "could not reassign the host")
 		return
 	}
+	h.demoteOtherHosts(r.Context(), room, req.Identity)
 	w.WriteHeader(http.StatusNoContent)
 }

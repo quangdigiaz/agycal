@@ -139,8 +139,19 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The guard SELECTs and the DELETE run in one transaction: between separate statements
+	// a booking could be inserted/reassigned to this user after the guards pass, orphaning
+	// bookings.host_id (no ON DELETE action, deliberately).
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "delete user: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() // no-op once committed
+
 	var targetIsAdmin, targetIsOwner int
-	err := h.db.QueryRowContext(r.Context(),
+	err = tx.QueryRowContext(r.Context(),
 		`SELECT is_admin, is_owner FROM users WHERE id = ?`, targetID).
 		Scan(&targetIsAdmin, &targetIsOwner)
 	if err == sql.ErrNoRows {
@@ -168,7 +179,7 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	// guard and the delete either FK-aborts or silently drops their seat.
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var upcoming int
-	if err := h.db.QueryRowContext(r.Context(), `
+	if err := tx.QueryRowContext(r.Context(), `
 		SELECT COUNT(DISTINCT b.id) FROM bookings b
 		LEFT JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE (b.host_id = ? OR bh.user_id = ?)
@@ -191,7 +202,7 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	// primary-host rows block here. Reassigning a booking moves its host_id and
 	// clears this guard.
 	var historical int
-	if err := h.db.QueryRowContext(r.Context(), `
+	if err := tx.QueryRowContext(r.Context(), `
 		SELECT COUNT(*) FROM bookings WHERE host_id = ?`,
 		targetID).Scan(&historical); err != nil {
 		h.logger.ErrorContext(r.Context(), "delete user: count hosted bookings", "error", err)
@@ -204,7 +215,7 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM users WHERE id = ?`, targetID)
+	res, err := tx.ExecContext(r.Context(), `DELETE FROM users WHERE id = ?`, targetID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "delete user: exec", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -212,6 +223,11 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		h.writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "delete user: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})

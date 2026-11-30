@@ -398,18 +398,25 @@ body {
     showView('confirm-view');
     // Fire the conversion event for paid bookings too (the form-submit path redirected to
     // Stripe before it could). transaction_id lets GA4/GTM dedupe on refresh.
-    if (window.__CALNODE_DL && typeof calnodePush === 'function') {
-      calnodePush('calnode_booking_confirmed', {
-        event_type_slug: SLUG,
-        event_type_name: EVENT_NAME,
-        status: 'confirmed',
-        is_paid: true,
-        value: PRICE_CENTS / 100,
-        currency: (CURRENCY || 'usd').toUpperCase(),
-        transaction_id: params.get('session_id') || '',
-      });
+    // Guard: only a REAL Stripe redirect back may fire it — the event must be paid AND the
+    // session_id a genuine Checkout id (cs_test_/cs_live_). An arbitrary ?paid=1&session_id=x
+    // link is unauthenticated and must not pollute the operator's GA4/GTM. The confirmation
+    // display above stays cosmetic-only for those.
+    var _sid = params.get('session_id') || '';
+    if (PRICE_CENTS > 0 && /^cs_(test|live)_/.test(_sid)) {
+      if (window.__CALNODE_DL && typeof calnodePush === 'function') {
+        calnodePush('calnode_booking_confirmed', {
+          event_type_slug: SLUG,
+          event_type_name: EVENT_NAME,
+          status: 'confirmed',
+          is_paid: true,
+          value: PRICE_CENTS / 100,
+          currency: (CURRENCY || 'usd').toUpperCase(),
+          transaction_id: _sid,
+        });
+      }
+      if (typeof ga4Convert === 'function') ga4Convert(true, PRICE_CENTS / 100, CURRENCY, _sid);
     }
-    if (typeof ga4Convert === 'function') ga4Convert(true, PRICE_CENTS / 100, CURRENCY, params.get('session_id'));
   })();
 
   // ── Mobile step-flow ────────────────────────────────────────────────────────
