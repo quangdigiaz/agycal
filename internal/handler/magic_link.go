@@ -18,9 +18,10 @@ import (
 const magicLinkTTL = 15 * time.Minute
 
 // RequestMagicLink handles POST /v1/auth/magic-link/request — emails a one-time login link to
-// the address if it belongs to an active account. Always responds 200 immediately with the same
-// message (no account enumeration): the user lookup happens inline (a single indexed SELECT, so
-// its own cost is negligible), but token generation, the DB write, and the email send — for a
+// the address if it belongs to an active account. Responds 200 immediately with the same
+// message (or 429 for a destination over quota, regardless of account existence).
+// The user lookup happens inline (a single indexed SELECT, so its own cost is
+// negligible), but token generation, the DB write, and the email send — for a
 // real, non-archived user — are dispatched to a background goroutine rather than awaited, so a
 // timing attacker can't distinguish "no such user" from "found user, still emailing" by how long
 // the request takes. See internal/handler/email_auth.go's dummyHash for the analogous constant-
@@ -36,6 +37,9 @@ func (h *Handler) RequestMagicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 	if email != "" {
+		if !h.allowEmailSend(w, "magic-link", email) {
+			return
+		}
 		var userID string
 		var archivedAt sql.NullString
 		err := h.db.QueryRowContext(r.Context(),

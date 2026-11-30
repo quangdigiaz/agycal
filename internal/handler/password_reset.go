@@ -23,7 +23,8 @@ const resetLinkTTL = time.Hour
 
 // RequestPasswordReset handles POST /v1/auth/password/forgot — emails a one-time
 // password-reset link to the address if it belongs to an active account with email
-// login enabled. Always responds 200 with the same message (no account enumeration):
+// login enabled. Responds 200 with the same message, or 429 over the destination
+// quota regardless of account existence (no account enumeration):
 // the user lookup happens inline (a single indexed SELECT), but token generation,
 // the DB write, and the email send are dispatched to a background goroutine rather
 // than awaited, so a timing attacker can't distinguish "no such user" from "found

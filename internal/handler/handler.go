@@ -22,6 +22,7 @@ import (
 )
 
 type Handler struct {
+	emailSends        emailSendLimiter
 	db                *sql.DB
 	logger            *slog.Logger
 	bookingSvc        *booking.Service
