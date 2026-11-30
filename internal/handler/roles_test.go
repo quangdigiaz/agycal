@@ -223,6 +223,12 @@ func TestAdminSetPassword_ownerCanResetAdmin_adminCanResetMember(t *testing.T) {
 		t.Errorf("owner reset admin: got %d; want 200 — %s", rec.Code, rec.Body.String())
 	}
 
+	// The reset revoked u2's credentials — including the API key above — so the
+	// admin mints a fresh one before the next call. This is the intended
+	// behavior: a compromised credential must not survive a password reset.
+	database.Exec(`DELETE FROM api_keys WHERE user_id = 'u2'`)                                                                                     //nolint:errcheck
+	database.Exec(`INSERT INTO api_keys (id,user_id,name,key_hash,created_at) VALUES ('k2b','u2','t',?,'2024-01-01')`, sha256HexForTest(adminKey)) //nolint:errcheck
+
 	// Admin resets a plain member's password → allowed.
 	req = authReq(http.MethodPost, "/v1/users/u3/password", `{"password":"newpassword123"}`, adminKey)
 	req.SetPathValue("id", "u3")

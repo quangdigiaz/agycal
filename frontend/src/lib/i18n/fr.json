@@ -879,6 +879,8 @@
 			"title": "Nouvelle clé d'API",
 			"nameLabel": "Nom de la clé",
 			"namePlaceholder": "ex. pipeline CI/CD",
+			"passwordLabel": "Mot de passe actuel",
+			"passwordPlaceholder": "Confirmez votre mot de passe pour créer une clé",
 			"creating": "Création…",
 			"create": "Créer la clé"
 		},

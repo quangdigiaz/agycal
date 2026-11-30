@@ -46,10 +46,11 @@ func runResetAdmin(args []string) {
 		os.Exit(1)
 	}
 
-	// One transaction: password update + revocation of every session and MCP OAuth
-	// token the user holds. The HTTP paths do the same via handler.revokeCredentials
-	// (not importable here — cmd can't reach handler internals). oauth_access_tokens
-	// holds the refresh grant as a column, so deleting its rows covers both.
+	// One transaction: password update + revocation of every session, MCP OAuth
+	// token, and API key the user holds. The HTTP paths do the same via
+	// handler.revokeCredentials (not importable here — cmd can't reach handler
+	// internals). oauth_access_tokens holds the refresh grant as a column, so
+	// deleting its rows covers both.
 	tx, err := database.Begin()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: begin transaction: %v\n", err)
@@ -72,6 +73,7 @@ func runResetAdmin(args []string) {
 	for _, q := range []string{
 		`DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = ?)`,
 		`DELETE FROM oauth_access_tokens WHERE user_id = (SELECT id FROM users WHERE email = ?)`,
+		`DELETE FROM api_keys WHERE user_id = (SELECT id FROM users WHERE email = ?)`,
 	} {
 		if _, err := tx.Exec(q, email); err != nil {
 			fmt.Fprintf(os.Stderr, "error: revoke credentials failed: %v\n", err)
@@ -83,5 +85,5 @@ func runResetAdmin(args []string) {
 		os.Exit(1)
 	}
 
-	fmt.Printf("password reset for %s — all sessions and MCP tokens revoked; they can now log in with email + new password\n", email)
+	fmt.Printf("password reset for %s — all sessions, MCP tokens, and API keys revoked; they can now log in with email + new password\n", email)
 }

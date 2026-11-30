@@ -13,6 +13,7 @@
 	let error = $state('');
 	let showCreate = $state(false);
 	let newName = $state('');
+	let currentPassword = $state('');
 	let creating = $state(false);
 	let createError = $state('');
 	let newKey = $state('');
@@ -37,9 +38,13 @@
 		if (!newName.trim()) { createError = tr('apiKeys.validation.name'); return; }
 		creating = true;
 		try {
-			const res = await api.post<{ key: string }>('/v1/api-keys', { name: newName.trim() });
+			const res = await api.post<{ key: string }>('/v1/api-keys', {
+				name: newName.trim(),
+				current_password: currentPassword
+			});
 			newKey = res.key;
 			newName = '';
+			currentPassword = '';
 			showCreate = false;
 			await load();
 		} catch (e: any) {
@@ -114,6 +119,16 @@
 				id="key-name"
 				bind:value={newName}
 				placeholder={$t('apiKeys.new.namePlaceholder')}
+			/>
+		</div>
+		<div class="mb-4 max-w-sm space-y-1.5">
+			<Label for="key-password">{$t('apiKeys.new.passwordLabel')}</Label>
+			<Input
+				id="key-password"
+				type="password"
+				autocomplete="current-password"
+				bind:value={currentPassword}
+				placeholder={$t('apiKeys.new.passwordPlaceholder')}
 			/>
 		</div>
 		<Button onclick={create} disabled={creating}>

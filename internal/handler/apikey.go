@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/uid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // ListAPIKeys handles GET /v1/api-keys.
@@ -49,12 +50,23 @@ func (h *Handler) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 // CreateAPIKey handles POST /v1/api-keys.
 // The plaintext key is returned once and must be saved by the caller.
+//
+// Minting a key is a credential-creating action, so an account that HAS a
+// password must re-prove it: the request body carries current_password and it
+// is verified before the key is written. Without this, a stolen session (or a
+// stolen API key) could mint a fresh bearer credential that survives every
+// password-reset / sign-out-all recovery path — which is exactly the hole this
+// check closes. Accounts WITHOUT a password (pure OAuth / magic-link sign-in,
+// users.password_hash empty) skip the field entirely: their authenticated
+// session or existing credential IS the proof, there is nothing else to ask
+// for.
 func (h *Handler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var req struct {
-		Name string `json:"name"`
+		Name            string `json:"name"`
+		CurrentPassword string `json:"current_password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -67,6 +79,25 @@ func (h *Handler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	if len(req.Name) > 255 {
 		h.writeError(w, http.StatusBadRequest, "name must be 255 characters or fewer")
 		return
+	}
+
+	var storedHash string
+	if err := h.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(password_hash,'') FROM users WHERE id = ?`, user.ID).
+		Scan(&storedHash); err != nil {
+		h.logger.ErrorContext(r.Context(), "create api key: load user", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if storedHash != "" {
+		if req.CurrentPassword == "" {
+			h.writeError(w, http.StatusBadRequest, "current_password required")
+			return
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.CurrentPassword)); err != nil {
+			h.writeError(w, http.StatusForbidden, "invalid password")
+			return
+		}
 	}
 
 	raw := make([]byte, 32)

@@ -37,14 +37,16 @@ func (h *Handler) createSession(ctx context.Context, w http.ResponseWriter, user
 	return nil
 }
 
-// revokeCredentials deletes a user's sessions and MCP OAuth access tokens inside
-// tx. keepSessionID ("" = revoke everything) spares one session row — the
-// password-change path keeps the session the caller just authenticated with.
-// oauth_access_tokens carries the refresh grant as a column (refresh_hash), so
-// deleting its rows kills access AND refresh tokens; there is no separate
-// refresh table. Used wherever a credential-destroying change commits in the
-// same transaction as the change itself, so a half-applied update can't leave a
-// stolen token alive.
+// revokeCredentials deletes a user's sessions, MCP OAuth access tokens, and API
+// keys inside tx. keepSessionID ("" = revoke everything) spares one session row
+// — the password-change path keeps the session the caller just authenticated
+// with. oauth_access_tokens carries the refresh grant as a column
+// (refresh_hash), so deleting its rows kills access AND refresh tokens; there
+// is no separate refresh table. api_keys goes too: an API key is a bearer
+// credential with no expiry, so a key minted under a compromised session would
+// otherwise outlive the very recovery meant to close the compromise. Used
+// wherever a credential-destroying change commits in the same transaction as
+// the change itself, so a half-applied update can't leave a stolen token alive.
 func revokeCredentials(ctx context.Context, tx *sql.Tx, userID, keepSessionID string) error {
 	var err error
 	if keepSessionID == "" {
@@ -55,7 +57,10 @@ func revokeCredentials(ctx context.Context, tx *sql.Tx, userID, keepSessionID st
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM oauth_access_tokens WHERE user_id = ?`, userID)
+	if _, err = tx.ExecContext(ctx, `DELETE FROM oauth_access_tokens WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM api_keys WHERE user_id = ?`, userID)
 	return err
 }
 
@@ -177,6 +182,17 @@ func (h *Handler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// API keys are bearer credentials too — a self-revoke via API key cuts the
+	// very key that made the call, which is the point: "revoke everything" must
+	// not quietly spare the credential that asked.
+	keyRes, err := tx.ExecContext(r.Context(),
+		`DELETE FROM api_keys WHERE user_id = ?`, targetID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "revoke sessions: delete api keys", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
 	if err := tx.Commit(); err != nil {
 		h.logger.ErrorContext(r.Context(), "revoke sessions: commit", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -185,14 +201,16 @@ func (h *Handler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 
 	sessions, _ := sessionRes.RowsAffected()
 	tokens, _ := tokenRes.RowsAffected()
+	keys, _ := keyRes.RowsAffected()
 	h.logger.InfoContext(r.Context(), "sessions revoked",
 		"actor_id", actor.ID, "user_id", targetID, "self", self,
-		"sessions", sessions, "oauth_tokens", tokens)
+		"sessions", sessions, "oauth_tokens", tokens, "api_keys", keys)
 
 	h.writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
 		"user_id":              targetID,
 		"sessions_revoked":     sessions,
 		"oauth_tokens_revoked": tokens,
+		"api_keys_revoked":     keys,
 	})
 }

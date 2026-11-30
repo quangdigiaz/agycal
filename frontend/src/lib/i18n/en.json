@@ -879,6 +879,8 @@
       "title": "New API key",
       "nameLabel": "Key name",
       "namePlaceholder": "e.g. CI/CD pipeline",
+      "passwordLabel": "Current password",
+      "passwordPlaceholder": "Confirm your password to create a key",
       "creating": "Creating…",
       "create": "Create key"
     },
