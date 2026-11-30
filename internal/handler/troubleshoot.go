@@ -206,6 +206,13 @@ WHERE slug = ? AND (? = 1 OR user_id = ?
 		for _, iv := range resIVs {
 			hd.Busy = append(hd.Busy, toIV(iv, "resource"))
 		}
+		// Non-managers may inspect their own calendar, never another host's.
+		if !canManageEventType(user, et.OwnerID) && ph.UserID != user.ID {
+			hd.Busy = []ivJSON{}
+			hd.WeeklyRules = []string{}
+			hd.Override = nil
+			hd.Timezone = ""
+		}
 		outHosts = append(outHosts, hd)
 	}
 
@@ -285,11 +292,11 @@ WHERE slug = ? AND (? = 1 OR user_id = ?
 		dayEnd.UTC().Before(now.Add(time.Duration(et.MinNoticeMinutes)*time.Minute))
 
 	body := map[string]any{
-		"date":        dateStr,
-		"event_type":  et,
-		"hosts":       outHosts,
-		"slots":       slotOut,
-		"min_notice":  map[string]any{"minutes": et.MinNoticeMinutes, "blocks_date": blocksDate},
+		"date":       dateStr,
+		"event_type": et,
+		"hosts":      outHosts,
+		"slots":      slotOut,
+		"min_notice": map[string]any{"minutes": et.MinNoticeMinutes, "blocks_date": blocksDate},
 	}
 	if len(resBusy) > 0 {
 		body["resource_busy"] = resBusy

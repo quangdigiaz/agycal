@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -16,6 +17,9 @@ const checkoutHoldWindow = 31 * time.Minute
 // startBookingCheckout creates a payment session for a held (pending) booking, marks the
 // booking pending_payment, and returns the hosted checkout URL to redirect the booker to.
 func (h *Handler) startBookingCheckout(ctx context.Context, provider payments.Provider, bookingID string, priceCents int, currency, productName, slug, email string) (string, error) {
+	if provider == nil || !provider.Capabilities().Webhooks {
+		return "", fmt.Errorf("payments not configured")
+	}
 	if currency == "" {
 		currency = "usd"
 	}
@@ -68,7 +72,7 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	case payments.EventCheckoutCompleted:
 		if ev.Session != nil && ev.Session.Paid {
 			if id := ev.Session.Metadata["booking_id"]; id != "" {
-				h.confirmPaidBooking(context.Background(), id, ev.Session.PaymentRef, int(ev.Session.AmountMinor), ev.Session.Currency)
+				h.confirmPaidBooking(context.Background(), id, ev.Session.ID, ev.Session.PaymentRef, ev.Session.AmountMinor, ev.Session.Currency)
 			}
 		}
 	case payments.EventCheckoutExpired:
@@ -85,21 +89,26 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 // confirmPaidBooking flips a held booking to paid, records the charged amount, and fires the
 // deferred confirmation side-effects. Idempotent: the conditional UPDATE (payment_status=
 // 'pending') ensures only the first delivery of a (possibly retried) webhook dispatches.
-func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) {
+func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int64, currency string) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', payment_ref = ?,
 		     amount_paid_cents = ?, amount_paid_currency = ?
-		 WHERE id = ? AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, bookingID)
+		 WHERE id = ? AND payment_status = 'pending'
+		   AND payment_session_id = ? AND ? != ''
+		   AND EXISTS (SELECT 1 FROM event_types et WHERE et.id = bookings.event_type_id
+		       AND et.price_cents > 0 AND et.price_cents = ?
+		       AND LOWER(COALESCE(NULLIF(et.currency, ''), 'usd')) = LOWER(?))`,
+		paymentIntentID, amountCents, currency, bookingID, sessionID, sessionID, amountCents, currency)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return // already processed (or not a pending paid booking) — don't double-dispatch
+		h.logger.WarnContext(ctx, "stripe: skipped confirmation (payment mismatch or already resolved)", "booking_id", bookingID)
+		return // fail closed on session/amount/currency mismatch; never double-dispatch
 	}
 
 	b, err := h.bookingSvc.Get(ctx, bookingID)

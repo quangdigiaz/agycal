@@ -584,6 +584,14 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 	// extraction from booker chat, or an MCP client's tool arguments — so it is checked
 	// here, once, rather than in each of them. (The REST handler does not come through
 	// this core; it normalises at its own intake, before its throttle reads the value.)
+	guestNote = strings.TrimSpace(guestNote)
+	if len(guestNote) > 4000 {
+		return nil, fmt.Errorf("note is too long (max 4000 characters)")
+	}
+	organizer.Phone = strings.TrimSpace(organizer.Phone)
+	if organizer.Phone != "" && (len(organizer.Phone) > 40 || !validPhone(organizer.Phone)) {
+		return nil, fmt.Errorf("invalid telephone number")
+	}
 	email, err := normalizeBookerEmail(organizer.Email)
 	if err != nil {
 		return nil, err
@@ -822,12 +830,12 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		// SmsPhone is the number to text confirmations/reminders to (migration
 		// 00079). Separate from Phone on purpose: Phone selects a phone-call
 		// location upstream, while SmsPhone is delivery-only.
-		SmsPhone      string `json:"sms_phone"`
+		SmsPhone string `json:"sms_phone"`
 		// Note is the booker's free-text message to the host (guest_note,
 		// migration 00080). Distinct from intake answers: it isn't a configured
 		// question, and it is visible wherever the booking itself is visible.
-		Note          string `json:"note"`
-		Timezone      string `json:"timezone"`
+		Note     string `json:"note"`
+		Timezone string `json:"timezone"`
 		// Language is the resolved page locale code (e.g. "es") the client already knows —
 		// sent explicitly rather than re-derived from Accept-Language/cookie server-side,
 		// since the embed widget's cross-origin fetch can't rely on the same-origin
@@ -1139,7 +1147,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	// webhook marks the payment paid. Free event types fall through to the normal path.
 	if et.PriceCents > 0 {
 		provider := h.getPaymentProvider()
-		if provider == nil {
+		if provider == nil || !provider.Capabilities().Webhooks {
 			// The price gate requires Stripe at save time, but never strand a charge:
 			// release the hold and tell the booker payments are unavailable.
 			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, "payments unavailable")
@@ -1871,6 +1879,8 @@ func (h *Handler) ClaimBooking(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, http.StatusForbidden, "you are not a watcher of this event type")
 		case errors.Is(err, booking.ErrAlreadyCancelled):
 			h.writeError(w, http.StatusConflict, "booking is cancelled")
+		case errors.Is(err, booking.ErrBookingEnded):
+			h.writeError(w, http.StatusConflict, "booking has already ended")
 		case errors.Is(err, booking.ErrHostAlreadyAssigned):
 			h.writeError(w, http.StatusConflict, "you already host this booking")
 		default:
@@ -1896,6 +1906,12 @@ func (h *Handler) writeApprovalError(w http.ResponseWriter, r *http.Request, err
 		h.writeError(w, http.StatusNotFound, "booking not found")
 	case errors.Is(err, booking.ErrNotPending):
 		h.writeError(w, http.StatusConflict, "booking is not awaiting approval")
+	case errors.Is(err, booking.ErrAlreadyCancelled):
+		h.writeError(w, http.StatusConflict, "booking is cancelled")
+	case errors.Is(err, booking.ErrDoubleBooked):
+		h.writeError(w, http.StatusConflict, "that time slot is no longer available")
+	case errors.Is(err, booking.ErrFrequencyLimitReached):
+		h.writeError(w, http.StatusConflict, "this event type has reached its booking limit for that period")
 	default:
 		h.logger.ErrorContext(r.Context(), "set approval", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -2123,7 +2139,7 @@ func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.enrichBookings(r.Context(), bookings, f.ViewerID == "")
+	items, err := h.enrichBookings(r.Context(), bookings, user.ID, f.ViewerID == "")
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "list bookings: enrich", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -2142,16 +2158,16 @@ func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
 // enrichBookings decorates one page of bookings with their event-type slug, the
 // organizer attendee, and (for the workspace view) the host's name. Bounded by the
 // page size, so the IN clauses stay small.
-func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking, withHostName bool) ([]bookingJSON, error) {
+func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking, viewerID string, withHostName bool) ([]bookingJSON, error) {
 	items := make([]bookingJSON, len(bookings))
 	idxByID := make(map[string]int, len(bookings))
 	for i := range bookings {
 		items[i] = toBookingJSON(&bookings[i])
 		items[i].Attendees = []attendeeJSON{} // ensure non-null in JSON
-		// This is the authed list: hosts (and watchers) are the only readers, so
-		// the private host note is safe to include here — unlike toBookingJSON's
-		// shared output (public GET, manage page, MCP).
-		items[i].HostNote = bookings[i].HostNote
+		// Read access (including watchers/admins) does not grant private host notes.
+		if h.userHostsBooking(ctx, viewerID, bookings[i].ID) {
+			items[i].HostNote = bookings[i].HostNote
+		}
 		idxByID[bookings[i].ID] = i
 	}
 	if len(items) == 0 {
