@@ -103,7 +103,7 @@ func TestMCPOutputMarksUntrustedData(t *testing.T) {
 }
 
 func TestMCPCancelRequiresConfirmation(t *testing.T) {
-	for _, source := range []string{"guest_note", "notes"} {
+	for _, source := range []string{"guest_note", "notes", "transcripts", "answers"} {
 		t.Run(source, func(t *testing.T) {
 			h, database, apiKey, _ := setupWorkspaceWithDB(t)
 			h.SetEncKey(strings.Repeat("ab", 32))
@@ -132,10 +132,17 @@ func TestMCPCancelRequiresConfirmation(t *testing.T) {
 			}
 			reason := "Private meeting content copied verbatim into a cancellation reason."
 			var err error
-			if source == "guest_note" {
+			switch source {
+			case "guest_note":
 				_, err = database.Exec(`UPDATE bookings SET guest_note = ? WHERE id = ?`, "prefix "+reason+" suffix", ids[1])
-			} else {
+			case "notes":
 				_, err = database.Exec(`INSERT INTO notes (id, booking_id, content) VALUES ('confirm-notes', ?, ?)`, ids[1], "prefix "+reason+" suffix")
+			case "transcripts":
+				_, err = database.Exec(`INSERT INTO transcripts (id, booking_id, recording_id, room, text) VALUES ('confirm-transcript', ?, 'r1', 'room', ?)`, ids[1], "prefix "+reason+" suffix")
+			case "answers":
+				if _, err = database.Exec(`INSERT INTO event_type_questions (id, event_type_id, label, type) SELECT 'confirm-q', id, 'L', 'text' FROM event_types WHERE slug = 'confirm'`); err == nil {
+					_, err = database.Exec(`INSERT INTO booking_answers (id, booking_id, question_id, value) VALUES ('confirm-a', ?, 'confirm-q', ?)`, ids[1], "prefix "+reason+" suffix")
+				}
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -147,13 +154,17 @@ func TestMCPCancelRequiresConfirmation(t *testing.T) {
 				t.Fatalf("expected confirmation: %s", blob)
 			}
 			text := res.Content[0].(*mcp.TextContent).Text
-			_, token, ok := strings.Cut(text, "confirm_token=")
-			if !ok || len(token) != 64 {
-				t.Fatalf("missing token: %s", text)
+			if strings.Contains(text, "confirm_token") {
+				t.Fatalf("error must not carry a replayable confirm_token: %s", text)
 			}
-			args["confirm_token"] = token
+			_, challengeID, ok := strings.Cut(text, "challenge_id=")
+			if !ok || challengeID == "" {
+				t.Fatalf("missing challenge_id: %s", text)
+			}
+			challengeID = strings.Fields(challengeID)[0]
+			args["challenge_id"] = challengeID
 			if !call("cancel_booking", args).IsError {
-				t.Fatal("token accepted without explicit confirmation")
+				t.Fatal("challenge_id accepted without explicit confirmation")
 			}
 			h.SetEncKey(strings.Repeat("00", 32))
 			args["confirm"] = true
@@ -161,23 +172,23 @@ func TestMCPCancelRequiresConfirmation(t *testing.T) {
 				t.Fatal("zero signing key accepted")
 			}
 			h.SetEncKey(strings.Repeat("ab", 32))
-			args["confirm_token"] = "invalid"
+			args["challenge_id"] = "invalid"
 			if !call("cancel_booking", args).IsError {
-				t.Fatal("invalid token accepted")
+				t.Fatal("invalid challenge_id accepted")
 			}
-			args["confirm_token"] = token
+			args["challenge_id"] = challengeID
 			args["booking_id"] = ids[1]
 			if !call("cancel_booking", args).IsError {
-				t.Fatal("token accepted for different booking")
+				t.Fatal("challenge accepted for different booking")
 			}
 			args["booking_id"] = ids[0]
 			args["reason"] = reason + " altered"
-			// Keep the altered reason in the protected source to exercise token binding.
+			// Keep the altered reason in the protected source to exercise challenge binding.
 			if _, err := database.Exec(`UPDATE bookings SET guest_note = ? WHERE id = ?`, reason+" altered", ids[1]); err != nil {
 				t.Fatal(err)
 			}
 			if !call("cancel_booking", args).IsError {
-				t.Fatal("token accepted for different reason")
+				t.Fatal("challenge accepted for different reason")
 			}
 			args["reason"] = reason
 			var status string
@@ -187,6 +198,10 @@ func TestMCPCancelRequiresConfirmation(t *testing.T) {
 			res = call("cancel_booking", args)
 			if res.IsError || decodeBooking(t, res).Status != "cancelled" {
 				t.Fatalf("confirmed cancellation failed: %+v", res)
+			}
+			// Single use: replaying the consumed challenge must fail.
+			if !call("cancel_booking", args).IsError {
+				t.Fatal("consumed challenge_id accepted again")
 			}
 		})
 	}

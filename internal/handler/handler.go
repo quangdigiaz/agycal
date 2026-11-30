@@ -23,6 +23,7 @@ import (
 
 type Handler struct {
 	emailSends        emailSendLimiter
+	mcpChallenges     mcpChallengeStore // pending cancel-confirmation challenges (mcp.go)
 	db                *sql.DB
 	logger            *slog.Logger
 	bookingSvc        *booking.Service

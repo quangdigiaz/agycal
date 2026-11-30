@@ -27,8 +27,9 @@ import (
 // accepts cno_ API keys so scripted/programmatic callers keep working.
 
 const (
-	mcpAccessTokenTTL = 30 * 24 * time.Hour // access-token lifetime
-	mcpAuthCodeTTL    = 2 * time.Minute     // authorization-code lifetime (single use)
+	mcpAccessTokenTTL     = 30 * 24 * time.Hour // access-token lifetime
+	mcpAuthCodeTTL        = 2 * time.Minute     // authorization-code lifetime (single use)
+	mcpRefreshAbsoluteTTL = 90 * 24 * time.Hour // absolute cap on a refresh-token chain (measured from the row's created_at)
 )
 
 // mcpCaller is the workspace user a /mcp request is authenticated as, with whether they
@@ -71,6 +72,22 @@ func (h *Handler) userHostsBooking(ctx context.Context, userID, bookingID string
 		WHERE b.id = ? AND (b.host_id = ? OR EXISTS (
 			SELECT 1 FROM booking_hosts bh WHERE bh.booking_id = b.id AND bh.user_id = ?))`,
 		bookingID, userID, userID).Scan(&n)
+	return n > 0
+}
+
+// userSeesBooking mirrors the ViewerID visibility rule used by booking.ListFilter
+// (hostsOrWatchesBooking in internal/booking/list.go): a member may read a booking
+// they host OR a booking on an event type they watch. REST's list endpoint exposes
+// the same bookingJSON fields to watchers (enrichBookings only withholds host_note,
+// which never reaches MCP), so get_booking parity means allowing watcher reads.
+func (h *Handler) userSeesBooking(ctx context.Context, userID, bookingID string) bool {
+	var n int
+	_ = h.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM bookings b
+		WHERE b.id = ? AND (b.host_id = ? OR EXISTS (
+			SELECT 1 FROM booking_hosts bh WHERE bh.booking_id = b.id AND bh.user_id = ?) OR EXISTS (
+			SELECT 1 FROM event_type_watchers etw WHERE etw.event_type_id = b.event_type_id AND etw.user_id = ?))`,
+		bookingID, userID, userID, userID).Scan(&n)
 	return n > 0
 }
 

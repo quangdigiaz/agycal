@@ -7,10 +7,10 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"html/template"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -245,21 +245,30 @@ func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 		return
 	}
-	var id, userID, storedClient, scope, resource string
+	var id, userID, storedClient, scope, resource, createdAt string
 	// Archived users refresh nothing: their access tokens no longer validate
 	// (VerifyMCPBearer filters on archived_at), so minting fresh ones here
 	// would hand live credential material to a dead account.
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT t.id, t.user_id, t.client_id, t.scope, t.resource FROM oauth_access_tokens t
+		SELECT t.id, t.user_id, t.client_id, t.scope, t.resource, t.created_at FROM oauth_access_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.refresh_hash = ? AND u.archived_at IS NULL`,
-		hashAPIKey(refresh)).Scan(&id, &userID, &storedClient, &scope, &resource)
+		hashAPIKey(refresh)).Scan(&id, &userID, &storedClient, &scope, &resource, &createdAt)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown refresh token")
 		return
 	}
 	if clientID != "" && clientID != storedClient {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
+		return
+	}
+	// Absolute expiry on the grant family: rotation updates the row in place, so
+	// created_at is when the FIRST token in this chain was issued — a refresh chain
+	// older than mcpRefreshAbsoluteTTL is dead and must re-authorize. An unparseable
+	// timestamp fails closed.
+	created, parseErr := time.Parse(time.RFC3339Nano, createdAt)
+	if parseErr != nil || time.Now().UTC().After(created.Add(mcpRefreshAbsoluteTTL)) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token expired — please reconnect")
 		return
 	}
 	h.issueAndWriteTokens(w, r, storedClient, userID, scope, resource, id)
@@ -294,10 +303,17 @@ func (h *Handler) issueAndWriteTokens(w http.ResponseWriter, r *http.Request, cl
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	// hand-rolled to keep field order conventional
-	resp := `{"access_token":"` + access + `","token_type":"Bearer","expires_in":` +
-		strconv.Itoa(int(mcpAccessTokenTTL.Seconds())) + `,"refresh_token":"` + refresh + `","scope":"` + scope + `"}`
-	_, _ = w.Write([]byte(resp))
+	// Marshalled, never concatenated: `scope` is stored data (echoed from the
+	// authorize request), and a hand-joined response would let a stored quote
+	// inject JSON fields.
+	resp, _ := json.Marshal(struct {
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+		RefreshToken string `json:"refresh_token"`
+		Scope        string `json:"scope"`
+	}{access, "Bearer", int(mcpAccessTokenTTL.Seconds()), refresh, scope})
+	_, _ = w.Write(resp)
 }
 
 // parseAuthRequest validates an /oauth/authorize request from a param getter. The
