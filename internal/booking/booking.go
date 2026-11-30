@@ -23,6 +23,9 @@ var (
 	// ErrNotWatcher: a claim attempted by someone not on the event type's
 	// watcher list (migration 00078).
 	ErrNotWatcher = errors.New("booking: you are not a watcher of this event type")
+	// ErrBookingEnded: a claim targeted a booking whose end_at is already past —
+	// seating a watcher on a finished meeting is meaningless.
+	ErrBookingEnded = errors.New("booking: this booking has already ended")
 )
 
 // Who sends a booking's calendar invite to the booker (event_types/bookings.invite_delivery,

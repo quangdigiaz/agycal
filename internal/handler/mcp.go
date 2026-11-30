@@ -499,6 +499,8 @@ func (h *Handler) mcpRescheduleBooking(ctx context.Context, _ *mcp.CallToolReque
 		switch {
 		case errors.Is(err, booking.ErrDoubleBooked):
 			return nil, bookingJSON{}, fmt.Errorf("that time slot is no longer available")
+		case errors.Is(err, booking.ErrFrequencyLimitReached):
+			return nil, bookingJSON{}, fmt.Errorf("this event type has reached its booking limit for that period")
 		case errors.Is(err, booking.ErrAlreadyCancelled):
 			return nil, bookingJSON{}, fmt.Errorf("this booking has been cancelled")
 		case errors.Is(err, booking.ErrNotFound):

@@ -65,7 +65,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 			if busy {
 				return nil, ErrDoubleBooked
 			}
-			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt); err != nil {
+			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt, ""); err != nil {
 				return nil, fmt.Errorf("booking: member limit check: %w", err)
 			} else if capped {
 				return nil, ErrFrequencyLimitReached
@@ -90,7 +90,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		if p.Limits.PerMember && p.Limits.Any() {
 			var uncapped []string
 			for _, hostID := range free {
-				capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt)
+				capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt, "")
 				if err != nil {
 					return nil, fmt.Errorf("booking: member limit check: %w", err)
 				}
@@ -118,7 +118,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 			if busy {
 				return nil, ErrDoubleBooked
 			}
-			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt); err != nil {
+			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt, ""); err != nil {
 				return nil, fmt.Errorf("booking: member limit check: %w", err)
 			} else if capped {
 				return nil, ErrFrequencyLimitReached
@@ -168,23 +168,12 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	// we only count the event type as a whole. Same active predicate as
 	// MaxActivePerInvitee: cancelled/declined/expired bookings release quota.
 	if !p.Limits.PerMember {
-		for _, w := range p.Limits.Windows(p.StartAt) {
-			var n int
-			if err := tx.QueryRowContext(ctx, `
-				SELECT COUNT(*) FROM bookings b
-				WHERE b.event_type_id = ? AND b.status != 'cancelled'
-				  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
-				  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
-				      SELECT 1 FROM event_types etx
-				      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
-				  AND b.start_at >= ? AND b.start_at < ?`,
-				p.EventTypeID,
-				w.Start.Format(time.RFC3339Nano), w.End.Format(time.RFC3339Nano)).Scan(&n); err != nil {
-				return nil, fmt.Errorf("booking: frequency-limit check: %w", err)
-			}
-			if n >= w.Cap {
-				return nil, ErrFrequencyLimitReached
-			}
+		over, err := frequencyOverLimit(ctx, tx, p.EventTypeID, p.Limits, p.StartAt, "")
+		if err != nil {
+			return nil, err
+		}
+		if over {
+			return nil, ErrFrequencyLimitReached
 		}
 	}
 
@@ -570,24 +559,10 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 	}
 
 	// Every host on this booking keeps their seat through a reschedule, so each
-	// must be free at the new time — not just the primary. Read the host list
-	// fully before the per-host overlap queries (single-connection pool).
-	hostRows, err := tx.QueryContext(ctx, `SELECT user_id FROM booking_hosts WHERE booking_id = ?`, bookingID)
+	// must be free at the new time — not just the primary.
+	hostIDs, err := bookingHostIDs(ctx, tx, bookingID, b.HostID)
 	if err != nil {
-		return nil, fmt.Errorf("booking: reschedule hosts: %w", err)
-	}
-	var hostIDs []string
-	for hostRows.Next() {
-		var u string
-		if err := hostRows.Scan(&u); err != nil {
-			hostRows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
-			return nil, fmt.Errorf("booking: reschedule hosts scan: %w", err)
-		}
-		hostIDs = append(hostIDs, u)
-	}
-	hostRows.Close()       // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
-	if len(hostIDs) == 0 { // legacy booking with no booking_hosts rows
-		hostIDs = []string{b.HostID}
+		return nil, err
 	}
 	for _, hid := range hostIDs {
 		busy, err := hostBusy(ctx, tx, hid, startStr, endStr, bookingID)
@@ -597,6 +572,14 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 		if busy {
 			return nil, ErrDoubleBooked
 		}
+	}
+
+	// A move must also satisfy everything Create enforced: the event type's
+	// frequency caps and its resource pool at the new time. The booker reaches
+	// this path with just a manage token, so skipping these would let them move
+	// into an exhausted pool or a capped day.
+	if err := s.recheckCapacity(ctx, tx, b, hostIDs, newStart, startStr, endStr); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -818,6 +801,59 @@ var ErrNotPending = errors.New("booking is not pending approval")
 // gets ErrNotPending, never a double confirmation.
 func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("booking: set approval begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	b, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	if hostID != "" {
+		var seated int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM booking_hosts
+			WHERE booking_id = ? AND user_id = ?`, id, hostID).Scan(&seated); err != nil {
+			return fmt.Errorf("booking: approval host check: %w", err)
+		}
+		if seated == 0 {
+			return ErrNotFound
+		}
+	}
+	// Cancel leaves approval_state='pending' behind — a cancelled request must
+	// never be "approved" back into an active booking.
+	if b.Status == "cancelled" {
+		return ErrAlreadyCancelled
+	}
+
+	// Approving turns the request into a live booking. A non-blocking pending
+	// request (pending_blocks_slot=0) could overlap bookings confirmed while it
+	// waited, so re-run Create's checks — host busy, frequency caps, resource
+	// capacity — excluding the booking itself.
+	if state == ApprovalApproved {
+		hostIDs, err := bookingHostIDs(ctx, tx, id, b.HostID)
+		if err != nil {
+			return err
+		}
+		startStr := b.StartAt.UTC().Format(time.RFC3339Nano)
+		endStr := b.EndAt.UTC().Format(time.RFC3339Nano)
+		for _, hid := range hostIDs {
+			busy, err := hostBusy(ctx, tx, hid, startStr, endStr, id)
+			if err != nil {
+				return fmt.Errorf("booking: approval overlap check: %w", err)
+			}
+			if busy {
+				return ErrDoubleBooked
+			}
+		}
+		if err := s.recheckCapacity(ctx, tx, b, hostIDs, b.StartAt, startStr, endStr); err != nil {
+			return err
+		}
+	}
+
 	hostScope := ` AND EXISTS (
 		SELECT 1 FROM booking_hosts bh
 		WHERE bh.booking_id = bookings.id AND bh.user_id = ?)`
@@ -826,28 +862,18 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 		hostScope = ""
 		args = args[:3]
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE bookings SET approval_state = ?, updated_at = ?
 		WHERE id = ? AND approval_state = 'pending'`+hostScope, args...)
 	if err != nil {
 		return fmt.Errorf("booking: set approval: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var state2, hostID2 string
-		err := s.db.QueryRowContext(ctx, `
-			SELECT b.approval_state,
-			       EXISTS (SELECT 1 FROM booking_hosts bh
-			               WHERE bh.booking_id = b.id AND bh.user_id = ?)
-			FROM bookings b WHERE b.id = ?`, hostID, id).Scan(&state2, &hostID2)
-		if err == sql.ErrNoRows || (hostID != "" && hostID2 == "0") {
-			return ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("booking: approval existence check: %w", err)
-		}
+		// Existence and host scope were verified above; the only way to affect
+		// zero rows now is a booking that is not pending.
 		return ErrNotPending
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Claim lets a watcher of the booking's event type take a seat on the booking
@@ -858,16 +884,16 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 // ErrHostAlreadyAssigned; the UNIQUE(booking_id, user_id) constraint is the
 // backstop if two claims race.
 func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
-	var etID, status string
+	var etID, status, endStr string
 	var watching, alreadyHost int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT b.event_type_id, b.status,
+		SELECT b.event_type_id, b.status, b.end_at,
 		       EXISTS (SELECT 1 FROM event_type_watchers etw
 		               WHERE etw.event_type_id = b.event_type_id AND etw.user_id = ?),
 		       EXISTS (SELECT 1 FROM booking_hosts bh
 		               WHERE bh.booking_id = b.id AND bh.user_id = ?)
 		FROM bookings b WHERE b.id = ?`, userID, userID, bookingID).
-		Scan(&etID, &status, &watching, &alreadyHost)
+		Scan(&etID, &status, &endStr, &watching, &alreadyHost)
 	if err == sql.ErrNoRows {
 		return ErrNotFound
 	}
@@ -879,6 +905,13 @@ func (s *Service) Claim(ctx context.Context, userID, bookingID string) error {
 	}
 	if status == "cancelled" {
 		return ErrAlreadyCancelled
+	}
+	endAt, err := time.Parse(time.RFC3339Nano, endStr)
+	if err != nil {
+		return fmt.Errorf("booking: claim end_at parse: %w", err)
+	}
+	if !endAt.After(time.Now().UTC()) {
+		return ErrBookingEnded
 	}
 	if alreadyHost != 0 {
 		return ErrHostAlreadyAssigned
@@ -922,7 +955,7 @@ func (s *Service) SetHostNote(ctx context.Context, userID, bookingID, note strin
 // because "a doctor takes at most N patients a day" is a property of the
 // person, not of one service. Returns false for empty limits or when the
 // event type isn't in per-member mode, so callers can invoke it blindly.
-func (s *Service) memberOverLimit(ctx context.Context, tx *sql.Tx, hostID string, l FrequencyLimits, startAt time.Time) (bool, error) {
+func (s *Service) memberOverLimit(ctx context.Context, tx *sql.Tx, hostID string, l FrequencyLimits, startAt time.Time, excludeBookingID string) (bool, error) {
 	if !l.PerMember || !l.Any() {
 		return false, nil
 	}
@@ -931,13 +964,13 @@ func (s *Service) memberOverLimit(ctx context.Context, tx *sql.Tx, hostID string
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM bookings b
 			JOIN booking_hosts bh ON bh.booking_id = b.id AND bh.user_id = ?
-			WHERE b.status != 'cancelled'
+			WHERE b.status != 'cancelled' AND b.id != ?
 			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
 			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
 			      SELECT 1 FROM event_types etx
 			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
 			  AND b.start_at >= ? AND b.start_at < ?`,
-			hostID,
+			hostID, excludeBookingID,
 			w.Start.Format(time.RFC3339Nano), w.End.Format(time.RFC3339Nano)).Scan(&n); err != nil {
 			return false, err
 		}
@@ -946,6 +979,171 @@ func (s *Service) memberOverLimit(ctx context.Context, tx *sql.Tx, hostID string
 		}
 	}
 	return false, nil
+}
+
+// frequencyOverLimit runs the event-type (non-per-member) day/week/month/year
+// cap count Create performs — extracted so Reschedule and SetApproval can re-run
+// the identical check for a booking that already exists. excludeBookingID keeps
+// that booking from counting against itself ("" when there is none, as in
+// Create before insert).
+func frequencyOverLimit(ctx context.Context, tx *sql.Tx, eventTypeID string, l FrequencyLimits, startAt time.Time, excludeBookingID string) (bool, error) {
+	for _, w := range l.Windows(startAt) {
+		var n int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM bookings b
+			WHERE b.event_type_id = ? AND b.status != 'cancelled' AND b.id != ?
+			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+			      SELECT 1 FROM event_types etx
+			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+			  AND b.start_at >= ? AND b.start_at < ?`,
+			eventTypeID, excludeBookingID,
+			w.Start.Format(time.RFC3339Nano), w.End.Format(time.RFC3339Nano)).Scan(&n); err != nil {
+			return false, fmt.Errorf("booking: frequency-limit check: %w", err)
+		}
+		if n >= w.Cap {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// loadEventTypeLimits reads the event type's frequency caps inside a
+// transaction — Reschedule/SetApproval don't receive them from the caller the
+// way Create does via CreateParams, so they load the stored values themselves.
+func loadEventTypeLimits(ctx context.Context, tx *sql.Tx, eventTypeID string) (FrequencyLimits, error) {
+	var l FrequencyLimits
+	var day, week, month, year sql.NullInt64
+	var perMember int
+	err := tx.QueryRowContext(ctx, `
+		SELECT limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member
+		FROM event_types WHERE id = ?`, eventTypeID).
+		Scan(&day, &week, &month, &year, &perMember)
+	if err != nil {
+		return l, fmt.Errorf("booking: load event type limits: %w", err)
+	}
+	l.PerDay = int(day.Int64)
+	l.PerWeek = int(week.Int64)
+	l.PerMonth = int(month.Int64)
+	l.PerYear = int(year.Int64)
+	l.PerMember = perMember != 0
+	return l, nil
+}
+
+// bookingHostIDs returns every attending host of a booking (booking_hosts),
+// falling back to the primary host_id for legacy rows written before
+// booking_hosts existed. Reads the full list before any follow-up queries on
+// the same tx (single-connection pool).
+func bookingHostIDs(ctx context.Context, tx *sql.Tx, bookingID, fallbackHostID string) ([]string, error) {
+	hostRows, err := tx.QueryContext(ctx, `SELECT user_id FROM booking_hosts WHERE booking_id = ?`, bookingID)
+	if err != nil {
+		return nil, fmt.Errorf("booking: load hosts: %w", err)
+	}
+	var hostIDs []string
+	for hostRows.Next() {
+		var u string
+		if err := hostRows.Scan(&u); err != nil {
+			hostRows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
+			return nil, fmt.Errorf("booking: load hosts scan: %w", err)
+		}
+		hostIDs = append(hostIDs, u)
+	}
+	hostRows.Close() // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
+	if len(hostIDs) == 0 {
+		hostIDs = []string{fallbackHostID}
+	}
+	return hostIDs, nil
+}
+
+// recheckCapacity re-runs Create's capacity gates for a booking that already
+// exists — used by Reschedule (new time) and SetApproval (a non-blocking
+// pending request that overlapped other bookings while it waited). Per-member
+// limits count each attending host; otherwise the event-type windows count.
+// The booking itself is excluded from every count. Resource claims are
+// revalidated by ensureResources: kept when still valid, reallocated when not.
+func (s *Service) recheckCapacity(ctx context.Context, tx *sql.Tx, b *Booking, hostIDs []string, startAt time.Time, startStr, endStr string) error {
+	limits, err := loadEventTypeLimits(ctx, tx, b.EventTypeID)
+	if err != nil {
+		return err
+	}
+	if limits.PerMember {
+		for _, hostID := range hostIDs {
+			capped, err := s.memberOverLimit(ctx, tx, hostID, limits, startAt, b.ID)
+			if err != nil {
+				return fmt.Errorf("booking: member limit check: %w", err)
+			}
+			if capped {
+				return ErrFrequencyLimitReached
+			}
+		}
+	} else {
+		over, err := frequencyOverLimit(ctx, tx, b.EventTypeID, limits, startAt, b.ID)
+		if err != nil {
+			return err
+		}
+		if over {
+			return ErrFrequencyLimitReached
+		}
+	}
+	return s.ensureResources(ctx, tx, b.EventTypeID, b.ID, startStr, endStr)
+}
+
+// ensureResources keeps the booking's existing resource claim when the claimed
+// unit still has capacity at the given time; otherwise the claim is released
+// and a free unit re-allocated from the event type's pool (same pick-first-free
+// as Create). ErrDoubleBooked when the pool is exhausted at the new time.
+func (s *Service) ensureResources(ctx context.Context, tx *sql.Tx, eventTypeID, bookingID, startStr, endStr string) error {
+	var claimed string
+	err := tx.QueryRowContext(ctx, `
+		SELECT br.resource_id FROM booking_resources br
+		JOIN event_type_resources etr
+		  ON etr.resource_id = br.resource_id AND etr.event_type_id = ?
+		WHERE br.booking_id = ?`, eventTypeID, bookingID).Scan(&claimed)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("booking: load resource claim: %w", err)
+	}
+	if claimed != "" {
+		var capacity int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT capacity FROM resources WHERE id = ?`, claimed).Scan(&capacity); err != nil {
+			return fmt.Errorf("booking: load claimed resource: %w", err)
+		}
+		taken, err := resourceTaken(ctx, tx, claimed, bookingID, endStr, startStr)
+		if err != nil {
+			return err
+		}
+		if taken < capacity {
+			return nil // existing claim still fits — keep it
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM booking_resources WHERE booking_id = ?`, bookingID); err != nil {
+			return fmt.Errorf("booking: release resource claim: %w", err)
+		}
+	}
+	return s.assignResources(ctx, tx, eventTypeID, bookingID, startStr, endStr)
+}
+
+// resourceTaken counts how many active bookings hold resourceID overlapping
+// [startStr, endStr), applying the same approval-state predicate as hostBusy.
+// excludeBookingID keeps the booking being rescheduled/approved from counting
+// its own existing claim ("" when there is none).
+func resourceTaken(ctx context.Context, tx *sql.Tx, resourceID, excludeBookingID, endStr, startStr string) (int, error) {
+	var taken int
+	err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM booking_resources br
+		JOIN bookings b ON b.id = br.booking_id
+		WHERE br.resource_id = ? AND b.id != ?
+		  AND b.status != 'cancelled'
+		  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+		  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+		      SELECT 1 FROM event_types etx
+		      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+		  AND b.start_at < ? AND b.end_at > ?`,
+		resourceID, excludeBookingID, endStr, startStr).Scan(&taken)
+	if err != nil {
+		return 0, fmt.Errorf("booking: count resource use: %w", err)
+	}
+	return taken, nil
 }
 
 // assignResources claims a unit from the event type's resource pool inside the
@@ -985,19 +1183,9 @@ func (s *Service) assignResources(ctx context.Context, tx *sql.Tx, eventTypeID, 
 		return nil
 	}
 	for _, r := range pool {
-		var taken int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM booking_resources br
-			JOIN bookings b ON b.id = br.booking_id
-			WHERE br.resource_id = ?
-			  AND b.status != 'cancelled'
-			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
-			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
-			      SELECT 1 FROM event_types etx
-			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
-			  AND b.start_at < ? AND b.end_at > ?`,
-			r.id, endStr, startStr).Scan(&taken); err != nil {
-			return fmt.Errorf("booking: count resource use: %w", err)
+		taken, err := resourceTaken(ctx, tx, r.id, "", endStr, startStr)
+		if err != nil {
+			return err
 		}
 		if taken < r.capacity {
 			if _, err := tx.ExecContext(ctx, `

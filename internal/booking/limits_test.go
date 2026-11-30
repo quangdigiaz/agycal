@@ -202,6 +202,37 @@ func TestCreate_zeroLimitsNeverCap(t *testing.T) {
 	}
 }
 
+func TestReschedule_RejectsFrequencyCap(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	h1, h2 := seedHost(t, database), seedHost(t, database)
+	etID := seedEventType(t, database, h1)
+	l := booking.FrequencyLimits{PerDay: 1}
+	// Reschedule loads caps from the event type row, not CreateParams.
+	if _, err := database.ExecContext(context.Background(),
+		`UPDATE event_types SET limit_per_day = 1 WHERE id = ?`, etID); err != nil {
+		t.Fatalf("set limit_per_day: %v", err)
+	}
+
+	// A on day1 (June 15), B on day2 (June 16) — day2's cap is already spent.
+	a, err := svc.Create(context.Background(), limitParams(etID, h1, 9, 0, l))
+	if err != nil {
+		t.Fatalf("A create: %v", err)
+	}
+	if _, err := svc.Create(context.Background(), at(limitParams(etID, h2, 9, 0, l), time.June, 16, 9, 0)); err != nil {
+		t.Fatalf("B create: %v", err)
+	}
+	// Moving A into day2 must hit the cap even though h1 is free that day.
+	day2 := time.Date(2026, time.June, 16, 10, 0, 0, 0, time.UTC)
+	if _, err := svc.Reschedule(context.Background(), a.ID, day2, day2.Add(30*time.Minute)); err != booking.ErrFrequencyLimitReached {
+		t.Errorf("Reschedule into capped day: got %v; want ErrFrequencyLimitReached", err)
+	}
+	// A same-day move only counts the booking itself (excluded) — still fine.
+	if _, err := svc.Reschedule(context.Background(), a.ID, slot(10, 30), slot(11, 0)); err != nil {
+		t.Errorf("same-day self-move: got %v; want nil", err)
+	}
+}
+
 // memberOverLimit must not fire for a plain event-type cap even when the
 // caller happens to set HostIDs — prove a second host can still book.
 func TestCreate_eventTypeCapDoesNotFollowThePerson(t *testing.T) {

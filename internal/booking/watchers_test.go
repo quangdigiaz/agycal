@@ -4,9 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/calnode/calnode/internal/booking"
 )
+
+// futureParams returns params for a booking ~48h from now — still upcoming, so
+// Claim's ended-booking check doesn't fire on it.
+func futureParams(etID, hostID string) booking.CreateParams {
+	start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
+	return booking.CreateParams{
+		EventTypeID: etID,
+		HostIDs:     []string{hostID},
+		StartAt:     start,
+		EndAt:       start.Add(30 * time.Minute),
+		Organizer:   booking.Attendee{Name: "A", Email: "a@example.com"},
+	}
+}
 
 // watch inserts an event_type_watchers row (migration 00078).
 func watch(t *testing.T, database *sql.DB, etID, userID string) {
@@ -47,7 +61,7 @@ func TestClaim_watcherTakesASeat(t *testing.T) {
 	etID := seedEventType(t, database, host)
 	watch(t, database, etID, watcher)
 
-	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	b, err := svc.Create(context.Background(), futureParams(etID, host))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -73,7 +87,7 @@ func TestClaim_rejectsNonWatcher(t *testing.T) {
 	host, outsider := seedHost(t, database), seedHost(t, database)
 	etID := seedEventType(t, database, host)
 
-	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	b, err := svc.Create(context.Background(), futureParams(etID, host))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -94,7 +108,7 @@ func TestClaim_rejectsExistingHostAndCancelled(t *testing.T) {
 	watch(t, database, etID, host)
 	watch(t, database, etID, watcher)
 
-	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	b, err := svc.Create(context.Background(), futureParams(etID, host))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -116,7 +130,7 @@ func TestList_watcherSeesBookingsTheyDoNotHost(t *testing.T) {
 	etID := seedEventType(t, database, host)
 	watch(t, database, etID, watcher)
 
-	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	b, err := svc.Create(context.Background(), futureParams(etID, host))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -144,5 +158,22 @@ func TestList_watcherSeesBookingsTheyDoNotHost(t *testing.T) {
 	}
 	if len(got) != 1 {
 		t.Errorf("watcher's list after claim = %d; want 1", len(got))
+	}
+}
+
+func TestClaim_RejectsEndedBooking(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	host, watcher := seedHost(t, database), seedHost(t, database)
+	etID := seedEventType(t, database, host)
+	watch(t, database, etID, watcher)
+
+	// slot() is in the past — the booking has already ended.
+	b, err := svc.Create(context.Background(), resourceParams(etID, host, 9, 0))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := svc.Claim(context.Background(), watcher, b.ID); err != booking.ErrBookingEnded {
+		t.Errorf("Claim on ended booking: got %v; want ErrBookingEnded", err)
 	}
 }

@@ -182,6 +182,34 @@ func TestCreate_declinedPendingReleasesResource(t *testing.T) {
 	}
 }
 
+func TestReschedule_RejectsExhaustedResource(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	h1, h2 := seedHost(t, database), seedHost(t, database)
+	etID := seedEventType(t, database, h1)
+	linkResource(t, database, etID, seedResource(t, database, h1, 1))
+
+	// B (h1) holds the only room at 10:00; A (h2) holds it at 09:00.
+	if _, err := svc.Create(context.Background(), resourceParams(etID, h1, 10, 0)); err != nil {
+		t.Fatalf("B create: %v", err)
+	}
+	a, err := svc.Create(context.Background(), resourceParams(etID, h2, 9, 0))
+	if err != nil {
+		t.Fatalf("A create: %v", err)
+	}
+	// Moving A to 10:00 leaves h2 free but exhausts the cap-1 pool.
+	if _, err := svc.Reschedule(context.Background(), a.ID, slot(10, 0), slot(10, 30)); err != booking.ErrDoubleBooked {
+		t.Errorf("Reschedule into exhausted pool: got %v; want ErrDoubleBooked", err)
+	}
+	// A valid move keeps working and keeps a claim row.
+	if _, err := svc.Reschedule(context.Background(), a.ID, slot(11, 0), slot(11, 30)); err != nil {
+		t.Fatalf("Reschedule to free time: %v", err)
+	}
+	if got := claimedResource(t, database, a.ID); got == "" {
+		t.Error("booking lost its resource claim after reschedule")
+	}
+}
+
 func TestCreate_pendingNonBlockingKeepsResourceFree(t *testing.T) {
 	database := newTestDB(t)
 	svc := booking.New(database)

@@ -52,10 +52,10 @@ type managePageData struct {
 	// GuestNote is the booker's own message (migration 00080) — echoed back so
 	// they can see what they wrote. The host's private host_note never reaches
 	// this page.
-	GuestNote       string
-	OrganizerTZ     string
-	Status          string // "confirmed" or "cancelled"
-	TokenInvalid    bool   // token not found or expired
+	GuestNote    string
+	OrganizerTZ  string
+	Status       string // "confirmed" or "cancelled"
+	TokenInvalid bool   // token not found or expired
 	// Tracking
 	HeadHTML         template.HTML
 	DataLayerEnabled bool
@@ -265,6 +265,10 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 	updated, err := h.bookingSvc.Reschedule(r.Context(), b.ID, newStart, newEnd)
 	if errors.Is(err, booking.ErrDoubleBooked) {
 		h.writeError(w, http.StatusConflict, "that time slot is no longer available")
+		return
+	}
+	if errors.Is(err, booking.ErrFrequencyLimitReached) {
+		h.writeError(w, http.StatusConflict, "this event type has reached its booking limit for that period")
 		return
 	}
 	if errors.Is(err, booking.ErrAlreadyCancelled) {

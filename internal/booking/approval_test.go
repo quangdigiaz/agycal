@@ -171,6 +171,60 @@ func TestSetApproval_secondDecisionRejected(t *testing.T) {
 	}
 }
 
+func TestSetApproval_RejectsConflict(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	hostID := seedHost(t, database)
+	etID := seedEventType(t, database, hostID)
+	// pending_blocks_slot=0: the request doesn't hold the slot, so a confirmed
+	// booking can overlap it while it waits for a decision.
+	if _, err := database.ExecContext(context.Background(),
+		`UPDATE event_types SET pending_blocks_slot = 0 WHERE id = ?`, etID); err != nil {
+		t.Fatalf("set pending_blocks_slot: %v", err)
+	}
+
+	p, err := svc.Create(context.Background(), pendingParams(etID, hostID))
+	if err != nil {
+		t.Fatalf("pending Create: %v", err)
+	}
+	if _, err := svc.Create(context.Background(), booking.CreateParams{
+		EventTypeID: etID,
+		HostIDs:     []string{hostID},
+		StartAt:     slot(9, 15),
+		EndAt:       slot(9, 45),
+		Organizer:   booking.Attendee{Name: "Bob", Email: "bob@example.com"},
+	}); err != nil {
+		t.Fatalf("overlapping Create: %v", err)
+	}
+	// Approving now would make the pending request an active conflicting booking.
+	if err := svc.SetApproval(context.Background(), hostID, p.ID, booking.ApprovalApproved); !errors.Is(err, booking.ErrDoubleBooked) {
+		t.Errorf("approve over conflict: got %v; want ErrDoubleBooked", err)
+	}
+	// Declining is still allowed — it releases rather than activates.
+	if err := svc.SetApproval(context.Background(), hostID, p.ID, booking.ApprovalDeclined); err != nil {
+		t.Errorf("decline after conflict: got %v; want nil", err)
+	}
+}
+
+func TestSetApproval_RejectsCancelled(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	hostID := seedHost(t, database)
+	etID := seedEventType(t, database, hostID)
+
+	b, err := svc.Create(context.Background(), pendingParams(etID, hostID))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// Cancel leaves approval_state='pending' — the request must stay decided.
+	if err := svc.Cancel(context.Background(), hostID, b.ID, "x"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if err := svc.SetApproval(context.Background(), hostID, b.ID, booking.ApprovalApproved); !errors.Is(err, booking.ErrAlreadyCancelled) {
+		t.Errorf("approve cancelled booking: got %v; want ErrAlreadyCancelled", err)
+	}
+}
+
 func TestSetApproval_wrongHost(t *testing.T) {
 	database := newTestDB(t)
 	svc := booking.New(database)
