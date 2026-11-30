@@ -57,12 +57,25 @@ func (h *Handler) ArchiveUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "archive user: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Same upcoming-booking guard as DeleteUser: group/round-robin seats live in
+	// booking_hosts, so the member check must cover primary and secondary hosts
+	// alike, and it runs inside the archive transaction to stay race-safe.
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var upcoming int
-	if err := h.db.QueryRowContext(r.Context(), `
-		SELECT COUNT(*) FROM bookings
-		WHERE host_id = ? AND status != 'cancelled' AND end_at > ?`,
-		targetID, now).Scan(&upcoming); err != nil {
+	if err := tx.QueryRowContext(r.Context(), `
+		SELECT COUNT(DISTINCT b.id) FROM bookings b
+		LEFT JOIN booking_hosts bh ON bh.booking_id = b.id
+		WHERE (b.host_id = ? OR bh.user_id = ?)
+		  AND b.status != 'cancelled' AND b.end_at > ?`,
+		targetID, targetID, now).Scan(&upcoming); err != nil {
 		h.logger.ErrorContext(r.Context(), "archive user: count bookings", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -72,14 +85,6 @@ func (h *Handler) ArchiveUser(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("this member has %d upcoming booking(s); reassign or cancel them before archiving", upcoming))
 		return
 	}
-
-	tx, err := h.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "archive user: begin tx", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	defer tx.Rollback() //nolint:errcheck
 
 	if _, err := tx.ExecContext(r.Context(),
 		`UPDATE users SET archived_at = ?, archived_by = ? WHERE id = ?`, now, actor.ID, targetID); err != nil {

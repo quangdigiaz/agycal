@@ -84,6 +84,26 @@ func TestArchiveUser_blockedByUpcomingBookings(t *testing.T) {
 	}
 }
 
+// A member who is only a secondary (booking_hosts) attendee on an upcoming
+// booking must block archiving the same way a primary host does — otherwise
+// their seat is orphaned while they lose access.
+func TestArchiveUser_blockedBySecondaryHostSeat(t *testing.T) {
+	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
+	database.Exec(`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES ('u2','m@example.com','Member','UTC',0)`)
+	database.Exec(`INSERT INTO event_types (id,user_id,slug,name,duration_minutes) VALUES ('et1',?,'et-slug','E',30)`, ownerID)
+	database.Exec(`INSERT INTO bookings (id,event_type_id,host_id,start_at,end_at,status)
+		VALUES ('b1','et1',?,'2099-01-01T10:00:00Z','2099-01-01T10:30:00Z','confirmed')`, ownerID)
+	database.Exec(`INSERT INTO booking_hosts (id,booking_id,user_id,is_primary) VALUES ('bh1','b1','u2',0)`)
+
+	req := authReq(http.MethodPost, "/v1/users/u2/archive", "", ownerKey)
+	req.SetPathValue("id", "u2")
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.ArchiveUser)(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("got %d; want 409 (secondary host seat) — %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestArchiveUser_cannotArchiveOwner(t *testing.T) {
 	h, _, ownerKey, ownerID := setupWorkspaceWithDB(t)
 	req := authReq(http.MethodPost, "/v1/users/"+ownerID+"/archive", "", ownerKey)
