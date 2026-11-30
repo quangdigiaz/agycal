@@ -160,6 +160,7 @@
   "calendar_event_booking_id": "Booking ID: %s",
 
   "err_booking_limit": "You already have the maximum number of upcoming bookings for this event. Please cancel an existing booking or wait until one has passed before booking again.",
+  "err_frequency_limit": "This event has reached its booking limit for that period. Please choose a different day or time.",
   "err_email_throttled": "Too many bookings from this email address recently. Please try again later.",
   "err_required_field": "required field %q is missing",
   "err_required_checkbox": "%q must be checked",

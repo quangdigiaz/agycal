@@ -13,31 +13,31 @@ import (
 
 // duplicateResponse is the subset of the created copy the tests assert on.
 type duplicateResponse struct {
-	ID                  string  `json:"id"`
-	Slug                string  `json:"slug"`
-	Name                string  `json:"name"`
-	Description         *string `json:"description"`
-	DurationMinutes     int     `json:"duration_minutes"`
-	SlotIntervalMinutes int     `json:"slot_interval_minutes"`
-	LocationType        string  `json:"location_type"`
-	LocationValue       *string `json:"location_value"`
-	RoutingMode         string  `json:"routing_mode"`
-	RRStrategy          string  `json:"rr_strategy"`
-	BufferBeforeMinutes int     `json:"buffer_before_minutes"`
-	BufferAfterMinutes  int     `json:"buffer_after_minutes"`
-	MinNoticeMinutes    int     `json:"min_notice_minutes"`
-	MaxFutureDays       int     `json:"max_future_days"`
-	MaxActiveBookings   int     `json:"max_active_bookings"`
-	IsActive            bool    `json:"is_active"`
-	IsPublic            bool    `json:"is_public"`
-	ShowTakenSlots      bool    `json:"show_taken_slots"`
-	Archived            bool    `json:"archived"`
-	MsgConfirmation     *string `json:"msg_confirmation"`
-	SubjConfirmation    *string `json:"subj_confirmation"`
-	MsgGreeting         *string `json:"msg_greeting"`
-	PriceCents          int     `json:"price_cents"`
-	Currency            string  `json:"currency"`
-	Reminders           []int   `json:"reminders"`
+	ID                  string   `json:"id"`
+	Slug                string   `json:"slug"`
+	Name                string   `json:"name"`
+	Description         *string  `json:"description"`
+	DurationMinutes     int      `json:"duration_minutes"`
+	SlotIntervalMinutes int      `json:"slot_interval_minutes"`
+	LocationType        string   `json:"location_type"`
+	LocationValue       *string  `json:"location_value"`
+	RoutingMode         string   `json:"routing_mode"`
+	RRStrategy          string   `json:"rr_strategy"`
+	BufferBeforeMinutes int      `json:"buffer_before_minutes"`
+	BufferAfterMinutes  int      `json:"buffer_after_minutes"`
+	MinNoticeMinutes    int      `json:"min_notice_minutes"`
+	MaxFutureDays       int      `json:"max_future_days"`
+	MaxActiveBookings   int      `json:"max_active_bookings"`
+	IsActive            bool     `json:"is_active"`
+	IsPublic            bool     `json:"is_public"`
+	ShowTakenSlots      bool     `json:"show_taken_slots"`
+	Archived            bool     `json:"archived"`
+	MsgConfirmation     *string  `json:"msg_confirmation"`
+	SubjConfirmation    *string  `json:"subj_confirmation"`
+	MsgGreeting         *string  `json:"msg_greeting"`
+	PriceCents          int      `json:"price_cents"`
+	Currency            string   `json:"currency"`
+	Reminders           []int    `json:"reminders"`
 	ResourceIDs         []string `json:"resource_ids"`
 }
 
@@ -624,11 +624,16 @@ func TestDuplicateEventType_handlesEveryEventTypeColumn(t *testing.T) {
 		"subj_confirmation": true, "subj_cancellation": true, "subj_reschedule": true,
 		"subj_reminder": true,
 		"price_cents":   true, "currency": true,
-		"invite_delivery": true,
-		"display_order":   true,
-		"requires_confirmation":   true,
-		"pending_blocks_slot":     true,
-		"request_expiry_minutes":  true,
+		"invite_delivery":        true,
+		"display_order":          true,
+		"requires_confirmation":  true,
+		"pending_blocks_slot":    true,
+		"request_expiry_minutes": true,
+		"limit_per_day":          true,
+		"limit_per_week":         true,
+		"limit_per_month":        true,
+		"limit_per_year":         true,
+		"limit_per_member":       true,
 	}
 	// Deliberately not inherited, with the reason.
 	notInherited := map[string]string{

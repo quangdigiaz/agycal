@@ -47,9 +47,17 @@ type eventTypeJSON struct {
 	// start approval_state='pending' until a host approves/declines. PendingBlocksSlot
 	// (default on) decides whether the pending request already holds the slot;
 	// RequestExpiryMinutes (0 = never) auto-declines unanswered requests.
-	RequiresConfirmation  bool `json:"requires_confirmation"`
-	PendingBlocksSlot     bool `json:"pending_blocks_slot"`
-	RequestExpiryMinutes  int  `json:"request_expiry_minutes"`
+	RequiresConfirmation bool `json:"requires_confirmation"`
+	PendingBlocksSlot    bool `json:"pending_blocks_slot"`
+	RequestExpiryMinutes int  `json:"request_expiry_minutes"`
+	// Frequency caps (migration 00077): max bookings that may START in the UTC
+	// day / ISO week / month / year containing the requested slot. 0 = no cap.
+	// LimitPerMember counts each assigned host across ALL event types instead.
+	LimitPerDay    int  `json:"limit_per_day"`
+	LimitPerWeek   int  `json:"limit_per_week"`
+	LimitPerMonth  int  `json:"limit_per_month"`
+	LimitPerYear   int  `json:"limit_per_year"`
+	LimitPerMember bool `json:"limit_per_member"`
 	// InviteDelivery is who sends the booker's calendar invite: "calendar" (each host's
 	// connected calendar, from the host's own address), "calnode" (Calnode's own .ics,
 	// from the instance sender, so no host address reaches the booker) or "none" (no one:
@@ -118,8 +126,9 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
-	var isActive, isPublic, showTaken, reqConf, pendBlocks int
+	var isActive, isPublic, showTaken, reqConf, pendBlocks, perMember int
 	var expiryMinutes int
+	var limDay, limWeek, limMonth, limYear sql.NullInt64
 
 	dests := []any{
 		&et.ID, &et.Slug, &et.Name, &desc,
@@ -133,6 +142,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&subjConf, &subjCancel, &subjResched, &subjRemind,
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&reqConf, &pendBlocks, &expiryMinutes,
+		&limDay, &limWeek, &limMonth, &limYear, &perMember,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -154,6 +164,11 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	et.RequiresConfirmation = reqConf != 0
 	et.PendingBlocksSlot = pendBlocks != 0
 	et.RequestExpiryMinutes = expiryMinutes
+	et.LimitPerDay = int(limDay.Int64)
+	et.LimitPerWeek = int(limWeek.Int64)
+	et.LimitPerMonth = int(limMonth.Int64)
+	et.LimitPerYear = int(limYear.Int64)
+	et.LimitPerMember = perMember != 0
 	if msgConf.Valid {
 		et.MsgConfirmation = &msgConf.String
 	}
@@ -196,7 +211,8 @@ const etColumns = `id, slug, name, description,
 	msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 	price_cents, currency, invite_delivery, display_order,
-	requires_confirmation, pending_blocks_slot, request_expiry_minutes`
+	requires_confirmation, pending_blocks_slot, request_expiry_minutes,
+	limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -335,27 +351,32 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
 	var req struct {
-		Slug                string  `json:"slug"`
-		Name                string  `json:"name"`
-		DisplayOrder        int     `json:"display_order"`
-		Description         *string `json:"description"`
-		DurationMinutes     int     `json:"duration_minutes"`
-		SlotIntervalMinutes *int    `json:"slot_interval_minutes"`
-		LocationType        *string `json:"location_type"`
-		LocationValue       *string `json:"location_value"`
-		RoutingMode         *string `json:"routing_mode"`
-		BufferBeforeMinutes *int    `json:"buffer_before_minutes"`
-		BufferAfterMinutes  *int    `json:"buffer_after_minutes"`
-		MinNoticeMinutes    *int    `json:"min_notice_minutes"`
-		MaxFutureDays       *int    `json:"max_future_days"`
-		MaxActiveBookings   *int    `json:"max_active_bookings"`
-		AllowPhoneCall      *bool   `json:"allow_phone_call"`
-		ShowTakenSlots      *bool   `json:"show_taken_slots"`
-		InviteDelivery      *string `json:"invite_delivery"`
-		RequiresConfirmation  *bool `json:"requires_confirmation"`
-		PendingBlocksSlot     *bool `json:"pending_blocks_slot"`
-		RequestExpiryMinutes  *int  `json:"request_expiry_minutes"`
-		ResourceIDs        []string `json:"resource_ids"`
+		Slug                 string   `json:"slug"`
+		Name                 string   `json:"name"`
+		DisplayOrder         int      `json:"display_order"`
+		Description          *string  `json:"description"`
+		DurationMinutes      int      `json:"duration_minutes"`
+		SlotIntervalMinutes  *int     `json:"slot_interval_minutes"`
+		LocationType         *string  `json:"location_type"`
+		LocationValue        *string  `json:"location_value"`
+		RoutingMode          *string  `json:"routing_mode"`
+		BufferBeforeMinutes  *int     `json:"buffer_before_minutes"`
+		BufferAfterMinutes   *int     `json:"buffer_after_minutes"`
+		MinNoticeMinutes     *int     `json:"min_notice_minutes"`
+		MaxFutureDays        *int     `json:"max_future_days"`
+		MaxActiveBookings    *int     `json:"max_active_bookings"`
+		AllowPhoneCall       *bool    `json:"allow_phone_call"`
+		ShowTakenSlots       *bool    `json:"show_taken_slots"`
+		InviteDelivery       *string  `json:"invite_delivery"`
+		RequiresConfirmation *bool    `json:"requires_confirmation"`
+		PendingBlocksSlot    *bool    `json:"pending_blocks_slot"`
+		RequestExpiryMinutes *int     `json:"request_expiry_minutes"`
+		ResourceIDs          []string `json:"resource_ids"`
+		LimitPerDay          *int     `json:"limit_per_day"`
+		LimitPerWeek         *int     `json:"limit_per_week"`
+		LimitPerMonth        *int     `json:"limit_per_month"`
+		LimitPerYear         *int     `json:"limit_per_year"`
+		LimitPerMember       *bool    `json:"limit_per_member"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -461,6 +482,27 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		expiryMinutes = *req.RequestExpiryMinutes
 	}
+	// Frequency caps (migration 00077): nil → NULL (no cap); a value <0 is a
+	// client bug worth rejecting rather than silently storing "no limit".
+	var limDay, limWeek, limMonth, limYear any
+	for _, p := range []struct {
+		in  *int
+		out *any
+	}{{req.LimitPerDay, &limDay}, {req.LimitPerWeek, &limWeek}, {req.LimitPerMonth, &limMonth}, {req.LimitPerYear, &limYear}} {
+		if p.in != nil {
+			if *p.in < 0 {
+				h.writeError(w, http.StatusBadRequest, "frequency limits cannot be negative (0 = no limit)")
+				return
+			}
+			if *p.in > 0 {
+				*p.out = *p.in
+			}
+		}
+	}
+	perMember := 0
+	if req.LimitPerMember != nil && *req.LimitPerMember {
+		perMember = 1
+	}
 
 	id := uid.New()
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -478,13 +520,15 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   routing_mode, buffer_before_minutes, buffer_after_minutes,
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, invite_delivery,
 		   msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
-		   requires_confirmation, pending_blocks_slot, request_expiry_minutes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   requires_confirmation, pending_blocks_slot, request_expiry_minutes,
+		   limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, inviteDelivery,
 		defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
-		reqConf, pendBlocks, expiryMinutes)
+		reqConf, pendBlocks, expiryMinutes,
+		limDay, limWeek, limMonth, limYear, perMember)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "slug already in use")
@@ -616,43 +660,48 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
 	var req struct {
-		Slug                *string `json:"slug"`
-		Name                *string `json:"name"`
-		DisplayOrder        *int    `json:"display_order"`
-		Description         *string `json:"description"`
-		DurationMinutes     *int    `json:"duration_minutes"`
-		SlotIntervalMinutes *int    `json:"slot_interval_minutes"`
-		LocationType        *string `json:"location_type"`
-		LocationValue       *string `json:"location_value"`
-		RoutingMode         *string `json:"routing_mode"`
-		RRStrategy          *string `json:"rr_strategy"`
-		BufferBeforeMinutes *int    `json:"buffer_before_minutes"`
-		BufferAfterMinutes  *int    `json:"buffer_after_minutes"`
-		MinNoticeMinutes    *int    `json:"min_notice_minutes"`
-		MaxFutureDays       *int    `json:"max_future_days"`
-		MaxActiveBookings   *int    `json:"max_active_bookings"`
-		IsActive            *bool   `json:"is_active"`
-		IsPublic            *bool   `json:"is_public"`
-		AllowPhoneCall      *bool   `json:"allow_phone_call"`
-		ShowTakenSlots      *bool   `json:"show_taken_slots"`
-		InviteDelivery      *string `json:"invite_delivery"`
-		RequiresConfirmation  *bool `json:"requires_confirmation"`
-		PendingBlocksSlot     *bool `json:"pending_blocks_slot"`
-		RequestExpiryMinutes  *int  `json:"request_expiry_minutes"`
-		Archived            *bool   `json:"archived"`
-		MsgConfirmation     *string `json:"msg_confirmation"`
-		MsgCancellation     *string `json:"msg_cancellation"`
-		MsgReschedule       *string `json:"msg_reschedule"`
-		MsgReminder         *string `json:"msg_reminder"`
-		MsgGreeting         *string `json:"msg_greeting"`
-		SubjConfirmation    *string `json:"subj_confirmation"`
-		SubjCancellation    *string `json:"subj_cancellation"`
-		SubjReschedule      *string `json:"subj_reschedule"`
-		SubjReminder        *string `json:"subj_reminder"`
-		PriceCents          *int    `json:"price_cents"`
-		Currency            *string `json:"currency"`
-		Reminders           []int   `json:"reminders"` // nil = don't touch; [] = clear all
-		ResourceIDs         []string `json:"resource_ids"` // nil = don't touch; [] = clear all
+		Slug                 *string  `json:"slug"`
+		Name                 *string  `json:"name"`
+		DisplayOrder         *int     `json:"display_order"`
+		Description          *string  `json:"description"`
+		DurationMinutes      *int     `json:"duration_minutes"`
+		SlotIntervalMinutes  *int     `json:"slot_interval_minutes"`
+		LocationType         *string  `json:"location_type"`
+		LocationValue        *string  `json:"location_value"`
+		RoutingMode          *string  `json:"routing_mode"`
+		RRStrategy           *string  `json:"rr_strategy"`
+		BufferBeforeMinutes  *int     `json:"buffer_before_minutes"`
+		BufferAfterMinutes   *int     `json:"buffer_after_minutes"`
+		MinNoticeMinutes     *int     `json:"min_notice_minutes"`
+		MaxFutureDays        *int     `json:"max_future_days"`
+		MaxActiveBookings    *int     `json:"max_active_bookings"`
+		IsActive             *bool    `json:"is_active"`
+		IsPublic             *bool    `json:"is_public"`
+		AllowPhoneCall       *bool    `json:"allow_phone_call"`
+		ShowTakenSlots       *bool    `json:"show_taken_slots"`
+		InviteDelivery       *string  `json:"invite_delivery"`
+		RequiresConfirmation *bool    `json:"requires_confirmation"`
+		PendingBlocksSlot    *bool    `json:"pending_blocks_slot"`
+		RequestExpiryMinutes *int     `json:"request_expiry_minutes"`
+		Archived             *bool    `json:"archived"`
+		MsgConfirmation      *string  `json:"msg_confirmation"`
+		MsgCancellation      *string  `json:"msg_cancellation"`
+		MsgReschedule        *string  `json:"msg_reschedule"`
+		MsgReminder          *string  `json:"msg_reminder"`
+		MsgGreeting          *string  `json:"msg_greeting"`
+		SubjConfirmation     *string  `json:"subj_confirmation"`
+		SubjCancellation     *string  `json:"subj_cancellation"`
+		SubjReschedule       *string  `json:"subj_reschedule"`
+		SubjReminder         *string  `json:"subj_reminder"`
+		PriceCents           *int     `json:"price_cents"`
+		Currency             *string  `json:"currency"`
+		Reminders            []int    `json:"reminders"`     // nil = don't touch; [] = clear all
+		ResourceIDs          []string `json:"resource_ids"`  // nil = don't touch; [] = clear all
+		LimitPerDay          *int     `json:"limit_per_day"` // nil = don't touch; <=0 clears (NULL)
+		LimitPerWeek         *int     `json:"limit_per_week"`
+		LimitPerMonth        *int     `json:"limit_per_month"`
+		LimitPerYear         *int     `json:"limit_per_year"`
+		LimitPerMember       *bool    `json:"limit_per_member"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -817,6 +866,27 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		set("request_expiry_minutes", *req.RequestExpiryMinutes)
+	}
+	// Frequency caps (migration 00077): nil = leave; a value <= 0 clears the cap
+	// (NULL); a positive value sets it.
+	for _, p := range []struct {
+		in  *int
+		col string
+	}{{req.LimitPerDay, "limit_per_day"}, {req.LimitPerWeek, "limit_per_week"}, {req.LimitPerMonth, "limit_per_month"}, {req.LimitPerYear, "limit_per_year"}} {
+		if p.in != nil {
+			if *p.in <= 0 {
+				set(p.col, nil)
+			} else {
+				set(p.col, *p.in)
+			}
+		}
+	}
+	if req.LimitPerMember != nil {
+		v := 0
+		if *req.LimitPerMember {
+			v = 1
+		}
+		set("limit_per_member", v)
 	}
 	var newInviteDelivery string
 	if req.InviteDelivery != nil {

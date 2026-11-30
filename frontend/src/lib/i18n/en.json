@@ -1752,7 +1752,15 @@
       "resourceNew": "New resource name",
       "resourceCapacity": "Capacity",
       "resourceAdd": "Add resource",
-      "resourceCapLabel": "cap."
+      "resourceCapLabel": "cap.",
+      "limitsTitle": "Booking frequency limits",
+      "limitsHint": "Max bookings that may start in each UTC period. Blank/0 = no limit.",
+      "limitPerDay": "Per day",
+      "limitPerWeek": "Per week",
+      "limitPerMonth": "Per month",
+      "limitPerYear": "Per year",
+      "limitPerMember": "Count per host (across all their events)",
+      "limitPerMemberHint": "On: each host's bookings count toward the cap, whichever event type they came from — e.g. a doctor sees at most N patients a day."
     },
     "hosts": {
       "intro": "Who can host this event, and how meetings are staffed.",

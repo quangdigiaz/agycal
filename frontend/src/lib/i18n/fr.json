@@ -1745,7 +1745,22 @@
 			"bookingWindow": "Fenêtre de réservation (jours)",
 			"bookingWindowHint": "Jusqu'à quelle échéance on peut réserver. 0 = illimité",
 			"maxActive": "Réservations actives max par personne",
-			"maxActiveHint": "Réservations à venir qu'un participant (par e-mail) peut détenir. 0 = illimité"
+			"maxActiveHint": "Réservations à venir qu'un participant (par e-mail) peut détenir. 0 = illimité",
+			"resources": "Ressources partagées",
+			"resourcesHint": "Salles, chaises ou machines consommées par cet événement. Un créneau n'est proposé que si au moins une ressource sélectionnée a encore de la capacité.",
+			"resourcesEmpty": "Aucune ressource — créez-en une ci-dessous.",
+			"resourceNew": "Nom de la ressource",
+			"resourceCapacity": "Capacité",
+			"resourceAdd": "Ajouter",
+			"resourceCapLabel": "cap.",
+			"limitsTitle": "Limites de fréquence de réservation",
+			"limitsHint": "Nombre max de réservations pouvant commencer dans chaque période UTC. Vide/0 = pas de limite.",
+			"limitPerDay": "Par jour",
+			"limitPerWeek": "Par semaine",
+			"limitPerMonth": "Par mois",
+			"limitPerYear": "Par an",
+			"limitPerMember": "Compter par hôte (tous ses événements)",
+			"limitPerMemberHint": "Activé : les réservations de chaque hôte comptent vers la limite quel que soit l'événement — ex. un médecin voit au plus N patients par jour."
 		},
 		"hosts": {
 			"intro": "Qui peut être l'hôte de cet événement, et comment les réunions sont pourvues.",

@@ -54,6 +54,11 @@ export type EventType = {
 	min_notice_minutes: number;
 	max_future_days: number;
 	max_active_bookings: number;
+	limit_per_day?: number;
+	limit_per_week?: number;
+	limit_per_month?: number;
+	limit_per_year?: number;
+	limit_per_member?: boolean;
 	price_cents: number; // 0 = free
 	currency: string;    // ISO 4217, lowercase (e.g. "usd")
 	created_at: string;

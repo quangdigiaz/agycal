@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -299,11 +301,138 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		ShowsTaken: showsTaken,
 		Degraded:   degraded,
 	}
+
+	// Frequency caps (migration 00077): a slot in a window already at its cap
+	// would only be rejected by Create, so drop it here rather than offering a
+	// start that can't be taken. Per-member caps pass when at least one offered
+	// host is still under the cap.
+	if et.Limits.Any() {
+		res.Slots, err = h.filterSlotsByLimits(ctx, et.ID, et.Limits, res.Slots, dateFrom, dateTo)
+		if err != nil {
+			return slotsResult{}, fmt.Errorf("frequency limits: %w", err)
+		}
+	}
 	if want.NoticeGap {
 		res.MinNoticeMinutes = et.MinNoticeMinutes
 		res.MinNoticeDates = noticeDates(result.NoticeGap)
 	}
 	return res, nil
+}
+
+// limitActiveBookingPredicate mirrors the counting rule in booking.Service.Create:
+// only bookings that would consume the event (not cancelled, not declined or
+// expired approvals) count toward a frequency cap.
+const limitActiveBookingPredicate = `b.status != 'cancelled'
+	  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+	  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+	      SELECT 1 FROM event_types etx
+	      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))`
+
+// filterSlotsByLimits drops slots that fall in a frequency-capped window already
+// at its limit (migration 00077). Counts are bucketed by the UTC window start
+// each booking falls in — a slot in window W competes only with bookings that
+// START inside W, matching the transactional check in Create. Per-member mode
+// counts each host separately across ALL their event types: a slot survives if
+// at least one offered host is still under the cap.
+func (h *Handler) filterSlotsByLimits(ctx context.Context, eventTypeID string, l booking.FrequencyLimits, in []slotJSON, from, to time.Time) ([]slotJSON, error) {
+	if len(in) == 0 || !l.Any() {
+		return in, nil
+	}
+	// Bounds wide enough to hold every window a slot start could open.
+	yearStart := time.Date(from.UTC().Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+	yearEnd := time.Date(to.UTC().Year()+1, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	boundsFrom := yearStart.Format(time.RFC3339Nano)
+	boundsTo := yearEnd.Format(time.RFC3339Nano)
+	var rows *sql.Rows
+	var err error
+	if l.PerMember {
+		rows, err = h.db.QueryContext(ctx, `
+			SELECT b.start_at, bh.user_id FROM bookings b
+			JOIN booking_hosts bh ON bh.booking_id = b.id
+			WHERE bh.user_id IN (SELECT user_id FROM event_type_hosts WHERE event_type_id = ?)
+			  AND `+limitActiveBookingPredicate+`
+			  AND b.start_at >= ? AND b.start_at < ?`,
+			eventTypeID, boundsFrom, boundsTo)
+	} else {
+		rows, err = h.db.QueryContext(ctx, `
+			SELECT b.start_at, '' FROM bookings b
+			WHERE b.event_type_id = ?
+			  AND `+limitActiveBookingPredicate+`
+			  AND b.start_at >= ? AND b.start_at < ?`,
+			eventTypeID, boundsFrom, boundsTo)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type pastBooking struct {
+		start time.Time
+		host  string
+	}
+	var past []pastBooking
+	for rows.Next() {
+		var pb pastBooking
+		var s string
+		if err := rows.Scan(&s, &pb.host); err != nil {
+			return nil, err
+		}
+		if pb.start, err = time.Parse(time.RFC3339Nano, s); err != nil {
+			return nil, fmt.Errorf("parse booking start %q: %w", s, err)
+		}
+		past = append(past, pb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := in[:0]
+slotLoop:
+	for _, sl := range in {
+		start, err := time.Parse(time.RFC3339, sl.Start)
+		if err != nil {
+			out = append(out, sl) // keep an unparseable slot rather than drop it silently
+			continue
+		}
+		for _, w := range l.Windows(start.UTC()) {
+			if l.PerMember {
+				// Count per host; slot survives when any offered host has room.
+				hosts := sl.HostIDs
+				if len(hosts) == 0 {
+					continue // cannot attribute — leave the check to Create
+				}
+				anyFree := false
+				for _, hostID := range hosts {
+					n := 0
+					for _, pb := range past {
+						if pb.host == hostID && !pb.start.Before(w.Start) && pb.start.Before(w.End) {
+							n++
+						}
+					}
+					if n < w.Cap {
+						anyFree = true
+						break
+					}
+				}
+				if !anyFree {
+					continue slotLoop
+				}
+			} else {
+				n := 0
+				for _, pb := range past {
+					if !pb.start.Before(w.Start) && pb.start.Before(w.End) {
+						n++
+					}
+				}
+				if n >= w.Cap {
+					continue slotLoop
+				}
+			}
+		}
+		out = append(out, sl)
+	}
+	return out, nil
 }
 
 // noticeDates reduces the starts the minimum-notice rule withheld to the distinct days

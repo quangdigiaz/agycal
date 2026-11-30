@@ -56,7 +56,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	var chosenHost string
 	var assigned []string
 	if p.RoutingMode == "round_robin" {
-		// Fixed hosts always attend — all must be free.
+		// Fixed hosts always attend — all must be free and under any per-member cap.
 		for _, hostID := range p.RequiredHosts {
 			busy, err := hostBusy(ctx, tx, hostID, startStr, endStr, "")
 			if err != nil {
@@ -64,6 +64,11 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 			}
 			if busy {
 				return nil, ErrDoubleBooked
+			}
+			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt); err != nil {
+				return nil, fmt.Errorf("booking: member limit check: %w", err)
+			} else if capped {
+				return nil, ErrFrequencyLimitReached
 			}
 			assigned = append(assigned, hostID)
 		}
@@ -81,6 +86,23 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		if len(free) == 0 {
 			return nil, ErrDoubleBooked
 		}
+		// Per-member caps rotate too: a capped member is skipped like a busy one.
+		if p.Limits.PerMember && p.Limits.Any() {
+			var uncapped []string
+			for _, hostID := range free {
+				capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt)
+				if err != nil {
+					return nil, fmt.Errorf("booking: member limit check: %w", err)
+				}
+				if !capped {
+					uncapped = append(uncapped, hostID)
+				}
+			}
+			if len(uncapped) == 0 {
+				return nil, ErrFrequencyLimitReached
+			}
+			free = uncapped
+		}
 		chosen, err := pickRotationHost(ctx, tx, p.EventTypeID, p.RRStrategy, free, now)
 		if err != nil {
 			return nil, err
@@ -95,6 +117,11 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 			}
 			if busy {
 				return nil, ErrDoubleBooked
+			}
+			if capped, err := s.memberOverLimit(ctx, tx, hostID, p.Limits, p.StartAt); err != nil {
+				return nil, fmt.Errorf("booking: member limit check: %w", err)
+			} else if capped {
+				return nil, ErrFrequencyLimitReached
 			}
 		}
 		chosenHost = p.HostIDs[0]
@@ -132,6 +159,32 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		}
 		if active >= p.MaxActivePerInvitee {
 			return nil, ErrBookingLimitReached
+		}
+	}
+
+	// Event-type frequency caps (migration 00077): count bookings that START in
+	// the same UTC window (day / ISO week / month / year) as this request.
+	// Per-member caps were already applied during host selection above — here
+	// we only count the event type as a whole. Same active predicate as
+	// MaxActivePerInvitee: cancelled/declined/expired bookings release quota.
+	if !p.Limits.PerMember {
+		for _, w := range p.Limits.Windows(p.StartAt) {
+			var n int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM bookings b
+				WHERE b.event_type_id = ? AND b.status != 'cancelled'
+				  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+				  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+				      SELECT 1 FROM event_types etx
+				      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+				  AND b.start_at >= ? AND b.start_at < ?`,
+				p.EventTypeID,
+				w.Start.Format(time.RFC3339Nano), w.End.Format(time.RFC3339Nano)).Scan(&n); err != nil {
+				return nil, fmt.Errorf("booking: frequency-limit check: %w", err)
+			}
+			if n >= w.Cap {
+				return nil, ErrFrequencyLimitReached
+			}
 		}
 	}
 
@@ -792,6 +845,38 @@ func (s *Service) SetApproval(ctx context.Context, hostID, id, state string) err
 		return ErrNotPending
 	}
 	return nil
+}
+
+// memberOverLimit reports whether hostID has already reached the per-member
+// frequency caps (migration 00077, limit_per_member=1) for the windows
+// containing startAt — counted across ALL event types via booking_hosts,
+// because "a doctor takes at most N patients a day" is a property of the
+// person, not of one service. Returns false for empty limits or when the
+// event type isn't in per-member mode, so callers can invoke it blindly.
+func (s *Service) memberOverLimit(ctx context.Context, tx *sql.Tx, hostID string, l FrequencyLimits, startAt time.Time) (bool, error) {
+	if !l.PerMember || !l.Any() {
+		return false, nil
+	}
+	for _, w := range l.Windows(startAt) {
+		var n int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM bookings b
+			JOIN booking_hosts bh ON bh.booking_id = b.id AND bh.user_id = ?
+			WHERE b.status != 'cancelled'
+			  AND COALESCE(b.approval_state, 'none') NOT IN ('declined', 'expired')
+			  AND (COALESCE(b.approval_state, 'none') != 'pending' OR EXISTS (
+			      SELECT 1 FROM event_types etx
+			      WHERE etx.id = b.event_type_id AND etx.pending_blocks_slot = 1))
+			  AND b.start_at >= ? AND b.start_at < ?`,
+			hostID,
+			w.Start.Format(time.RFC3339Nano), w.End.Format(time.RFC3339Nano)).Scan(&n); err != nil {
+			return false, err
+		}
+		if n >= w.Cap {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // assignResources claims a unit from the event type's resource pool inside the

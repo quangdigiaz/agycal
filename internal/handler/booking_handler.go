@@ -529,6 +529,9 @@ type bookableEventType struct {
 	// RequiresConfirmation (migration 00074): bookings start approval_state='pending';
 	// confirmation side-effects are deferred until a host approves the request.
 	RequiresConfirmation bool
+	// Limits (migration 00077): day/week/month/year booking caps; PerMember
+	// counts each assigned host across all event types instead.
+	Limits booking.FrequencyLimits
 }
 
 // loadBookableEventType loads an event type by slug for the booking-creation/slot paths.
@@ -538,24 +541,34 @@ type bookableEventType struct {
 // everywhere, not just hidden from its own page.
 func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*bookableEventType, error) {
 	var et bookableEventType
-	var isActive, isPublic, showTaken, reqConf int
+	var isActive, isPublic, showTaken, reqConf, perMember int
+	var limDay, limWeek, limMonth, limYear sql.NullInt64
 	err := h.db.QueryRowContext(ctx, `
 		SELECT id, user_id, name, duration_minutes, slot_interval_minutes,
 		       location_type, location_value, allow_phone_call, routing_mode, rr_strategy,
 		       buffer_before_minutes, buffer_after_minutes, min_notice_minutes, max_future_days,
 		       is_active, is_public, show_taken_slots, max_active_bookings, price_cents, currency,
-		       invite_delivery, requires_confirmation
+		       invite_delivery, requires_confirmation,
+		       limit_per_day, limit_per_week, limit_per_month, limit_per_year, limit_per_member
 		FROM event_types WHERE slug = ?`, slug).
 		Scan(&et.ID, &et.UserID, &et.Name, &et.DurationMinutes, &et.SlotIntervalMinutes,
 			&et.LocationType, &et.LocationValue, &et.AllowPhoneCall, &et.RoutingMode, &et.RRStrategy,
 			&et.BufferBeforeMinutes, &et.BufferAfterMinutes, &et.MinNoticeMinutes, &et.MaxFutureDays,
 			&isActive, &isPublic, &showTaken, &et.MaxActiveBookings, &et.PriceCents, &et.Currency,
-			&et.InviteDelivery, &reqConf)
+			&et.InviteDelivery, &reqConf,
+			&limDay, &limWeek, &limMonth, &limYear, &perMember)
 	if err != nil || isActive == 0 || isPublic == 0 {
 		return nil, errEventTypeNotFound
 	}
 	et.ShowTakenSlots = showTaken != 0
 	et.RequiresConfirmation = reqConf != 0
+	et.Limits = booking.FrequencyLimits{
+		PerDay:    int(limDay.Int64),
+		PerWeek:   int(limWeek.Int64),
+		PerMonth:  int(limMonth.Int64),
+		PerYear:   int(limYear.Int64),
+		PerMember: perMember != 0,
+	}
 	return &et, nil
 }
 
@@ -635,6 +648,7 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 		Organizer:           organizer,
 		Answers:             answers,
 		MaxActivePerInvitee: et.MaxActiveBookings,
+		Limits:              et.Limits,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
 		// Approval on a priced event type is out of scope for v1: the checkout
@@ -670,14 +684,14 @@ type attendeeJSON struct {
 }
 
 type bookingJSON struct {
-	ID                 string `json:"id"`
-	EventTypeID        string `json:"event_type_id"`
-	EventTypeSlug      string `json:"event_type_slug,omitempty"`
-	HostID             string `json:"host_id"`
-	HostName           string `json:"host_name,omitempty"` // set in the admin "All bookings" view
-	StartAt            string `json:"start_at"`
-	EndAt              string `json:"end_at"`
-	Status             string `json:"status"`
+	ID            string `json:"id"`
+	EventTypeID   string `json:"event_type_id"`
+	EventTypeSlug string `json:"event_type_slug,omitempty"`
+	HostID        string `json:"host_id"`
+	HostName      string `json:"host_name,omitempty"` // set in the admin "All bookings" view
+	StartAt       string `json:"start_at"`
+	EndAt         string `json:"end_at"`
+	Status        string `json:"status"`
 	// ApprovalState is "pending" while the request waits for a host decision
 	// (migration 00074); absent for event types that don't ask for confirmation.
 	ApprovalState      string `json:"approval_state,omitempty"`
@@ -1016,6 +1030,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		},
 		Answers:             answers,
 		MaxActivePerInvitee: et.MaxActiveBookings,
+		Limits:              et.Limits,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
 		// Approval on a priced event type is out of scope for v1: the checkout
@@ -1036,6 +1051,12 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		// generic error branch surfaces this message verbatim to the invitee.
 		if errors.Is(err, booking.ErrBookingLimitReached) {
 			h.writeError(w, http.StatusUnprocessableEntity, loc.T("err_booking_limit"))
+			return
+		}
+		// Frequency caps (migration 00077) are also a caller-facing limit, not a
+		// taken slot — same 422 treatment as the invitee cap above.
+		if errors.Is(err, booking.ErrFrequencyLimitReached) {
+			h.writeError(w, http.StatusUnprocessableEntity, loc.T("err_frequency_limit"))
 			return
 		}
 		// A question was deleted between validateAnswers and the INSERT — return a

@@ -11,7 +11,11 @@ var (
 	ErrAlreadyCancelled    = errors.New("booking: already cancelled")
 	ErrTokenNotFound       = errors.New("booking: manage token not found or expired")
 	ErrBookingLimitReached = errors.New("booking: active booking limit reached for this invitee")
-	ErrEmailThrottled      = errors.New("booking: too many bookings from this email address")
+	// ErrFrequencyLimitReached means the event type's day/week/month/year cap
+	// (migration 00077) is already met for the window containing the requested
+	// start — or, with per-member limits, every candidate host is over cap.
+	ErrFrequencyLimitReached = errors.New("booking: frequency limit reached for this window")
+	ErrEmailThrottled        = errors.New("booking: too many bookings from this email address")
 	// ErrHostAlreadyAssigned: a reassign targeted a host who already attends the booking
 	// (e.g. a collective's co-host). Moving the primary seat onto them would collapse two
 	// seats into one, which booking_hosts' UNIQUE(booking_id, user_id) rightly refuses.
@@ -134,4 +138,60 @@ type CreateParams struct {
 	// ApprovalPending inserts the booking with approval_state='pending': the slot is
 	// held but the caller must not run confirmation side-effects until it is approved.
 	ApprovalPending bool
+	// Limits caps how many bookings may START inside the UTC calendar windows
+	// containing StartAt (migration 00077). The zero value imposes no caps.
+	Limits FrequencyLimits
+}
+
+// FrequencyLimits are the event type's booking-frequency caps. Each window is
+// a UTC calendar period containing the requested start: day = UTC date, week =
+// ISO week (Mon–Sun), month/year = calendar period. 0 disables that window.
+// PerMember changes what is counted: off = bookings of the event type; on =
+// bookings per assigned host (via booking_hosts) across ALL event types — the
+// clinic rule "a doctor takes at most N patients a day".
+type FrequencyLimits struct {
+	PerDay    int
+	PerWeek   int
+	PerMonth  int
+	PerYear   int
+	PerMember bool
+}
+
+// Any reports whether at least one window has a cap.
+func (l FrequencyLimits) Any() bool {
+	return l.PerDay > 0 || l.PerWeek > 0 || l.PerMonth > 0 || l.PerYear > 0
+}
+
+// CappedWindow is a half-open UTC range [Start, End) plus the maximum number
+// of bookings allowed to start inside it.
+type CappedWindow struct {
+	Cap   int
+	Start time.Time
+	End   time.Time
+}
+
+// Windows expands the limits into concrete UTC ranges containing t.
+// Only windows with a nonzero cap are returned.
+func (l FrequencyLimits) Windows(t time.Time) []CappedWindow {
+	t = t.UTC()
+	var out []CappedWindow
+	if l.PerDay > 0 {
+		s := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		out = append(out, CappedWindow{Cap: l.PerDay, Start: s, End: s.AddDate(0, 0, 1)})
+	}
+	if l.PerWeek > 0 {
+		// ISO week: back up to Monday 00:00 UTC.
+		weekday := (int(t.Weekday()) + 6) % 7 // Mon=0 … Sun=6
+		s := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -weekday)
+		out = append(out, CappedWindow{Cap: l.PerWeek, Start: s, End: s.AddDate(0, 0, 7)})
+	}
+	if l.PerMonth > 0 {
+		s := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+		out = append(out, CappedWindow{Cap: l.PerMonth, Start: s, End: s.AddDate(0, 1, 0)})
+	}
+	if l.PerYear > 0 {
+		s := time.Date(t.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+		out = append(out, CappedWindow{Cap: l.PerYear, Start: s, End: s.AddDate(1, 0, 0)})
+	}
+	return out
 }

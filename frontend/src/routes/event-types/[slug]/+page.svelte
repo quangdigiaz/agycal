@@ -93,6 +93,8 @@
 		buffer_before_minutes: 0, buffer_after_minutes: 0,
 		min_notice_minutes: 0, max_future_days: 60,
 		max_active_bookings: 1,
+		limit_per_day: 0, limit_per_week: 0, limit_per_month: 0, limit_per_year: 0,
+		limit_per_member: false,
 		price_cents: 0, currency: 'usd',
 	});
 
@@ -350,6 +352,11 @@
 				min_notice_minutes: et.min_notice_minutes,
 				max_future_days: et.max_future_days,
 				max_active_bookings: et.max_active_bookings,
+				limit_per_day: et.limit_per_day ?? 0,
+				limit_per_week: et.limit_per_week ?? 0,
+				limit_per_month: et.limit_per_month ?? 0,
+				limit_per_year: et.limit_per_year ?? 0,
+				limit_per_member: et.limit_per_member ?? false,
 				price_cents: et.price_cents ?? 0,
 				currency: et.currency ?? 'usd',
 			};
@@ -414,6 +421,11 @@
 				min_notice_minutes: Number(form.min_notice_minutes),
 				max_future_days: Number(form.max_future_days),
 				max_active_bookings: Number(form.max_active_bookings),
+				limit_per_day: Number(form.limit_per_day) || 0,
+				limit_per_week: Number(form.limit_per_week) || 0,
+				limit_per_month: Number(form.limit_per_month) || 0,
+				limit_per_year: Number(form.limit_per_year) || 0,
+				limit_per_member: !!form.limit_per_member,
 				price_cents: Math.max(0, Math.round(Number(priceMajor) * 100)) || 0,
 				currency: form.currency.trim().toLowerCase() || 'usd',
 				routing_mode: routingMode,
@@ -936,6 +948,37 @@
 					<Input id="et-max-active" type="number" min="0" bind:value={form.max_active_bookings} />
 					<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.maxActiveHint')}</p>
 				</div>
+			</div>
+
+			<!-- Booking frequency limits (P3) -->
+			<div class="mt-5 space-y-1.5">
+				<p class="text-sm font-medium">{$t('eventTypeEditor.scheduling.limitsTitle')}</p>
+				<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.limitsHint')}</p>
+				<div class="mt-2 grid grid-cols-4 gap-3">
+					<div class="space-y-1">
+						<Label for="et-lim-day">{$t('eventTypeEditor.scheduling.limitPerDay')}</Label>
+						<Input id="et-lim-day" type="number" min="0" bind:value={form.limit_per_day} />
+					</div>
+					<div class="space-y-1">
+						<Label for="et-lim-week">{$t('eventTypeEditor.scheduling.limitPerWeek')}</Label>
+						<Input id="et-lim-week" type="number" min="0" bind:value={form.limit_per_week} />
+					</div>
+					<div class="space-y-1">
+						<Label for="et-lim-month">{$t('eventTypeEditor.scheduling.limitPerMonth')}</Label>
+						<Input id="et-lim-month" type="number" min="0" bind:value={form.limit_per_month} />
+					</div>
+					<div class="space-y-1">
+						<Label for="et-lim-year">{$t('eventTypeEditor.scheduling.limitPerYear')}</Label>
+						<Input id="et-lim-year" type="number" min="0" bind:value={form.limit_per_year} />
+					</div>
+				</div>
+				<label class="mt-2 flex items-start gap-2 text-sm">
+					<input type="checkbox" class="mt-0.5 h-4 w-4 rounded border-input" bind:checked={form.limit_per_member} />
+					<span>
+						{$t('eventTypeEditor.scheduling.limitPerMember')}
+						<span class="block text-xs text-muted-foreground">{$t('eventTypeEditor.scheduling.limitPerMemberHint')}</span>
+					</span>
+				</label>
 			</div>
 
 			<!-- Shared resources (rooms/chairs) -->

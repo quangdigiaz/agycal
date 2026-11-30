@@ -441,6 +441,8 @@ func assistantBookError(err error) string {
 		return "that time was just taken — please choose another slot"
 	case errors.Is(err, booking.ErrBookingLimitReached):
 		return "you already have the maximum number of upcoming bookings for this event"
+	case errors.Is(err, booking.ErrFrequencyLimitReached):
+		return "this event has reached its booking limit for that period — please pick a different day or week"
 	case errors.Is(err, booking.ErrEmailThrottled):
 		return "too many booking attempts from this email address — please try again later"
 	case errors.Is(err, errInvalidBookerEmail):
