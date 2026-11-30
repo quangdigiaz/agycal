@@ -1,6 +1,6 @@
 # Plan — P7: availability troubleshooter (clean-room từ spec calrs)
 
-**Tác giả**: Devin (Devin) · **Ngày tạo**: 2026-11-30 · **Trạng thái**: In Progress
+**Tác giả**: Devin (Devin) · **Ngày tạo**: 2026-11-30 · **Trạng thái**: DONE (2026-11-30, commit `5a233bf`)
 
 **Research ref**: [`../research/2026-11-30_calrs-feature-gap.md`](../research/2026-11-30_calrs-feature-gap.md)
 
@@ -55,3 +55,18 @@ trừ own events — cùng logic hostAvailability), `resource` (pool cạn).
   cap chạm → used==cap; non-host/non-admin → 404/403.
 - Instabox: ET + rules + override day off → troubleshoot trả đúng lý do;
   đặt 1 booking → busy xuất hiện; limit_per_day=1 cạn → limits.used==cap.
+
+## 5. Kết quả verify thật (container `agycal-ts`:3009, code commit `5a233bf`)
+
+- ET `limit_per_day=2`, `min_notice=2880`, rules 09:00–17:00 mọi ngày:
+  `hosts[0].weekly_rules=["09:00–17:00"]`, `work_windows` đầy, `slots` đầy.
+- Book 1 slot → `busy` có `{source:"booking"}`; `limits:[{window:day,cap:2,used:1}]`.
+- Override `day_off` → `override.is_available=false`, `work_windows:[]`,
+  `slots:[]`.
+- `min_notice.blocks_date`: false ở +7d, true ở +1d.
+- Thiếu `date` → 400; không auth → 401.
+- UI: tab "Troubleshoot"/"Diagnostic" cuối editor, lazy-load theo date.
+- Hạn chế: ET inactive/private → `slots` rỗng (computeSlots chỉ nhận
+  bookable ET) nhưng breakdown vẫn đầy đủ; busy `calendar` chỉ hiện khi có
+  provider nối (`getCal()`), chưa verify phần đó trên box (không có calendar
+  connection trong container test).

@@ -42,11 +42,11 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
 | Port P3b: watcher teams | ✅ | Verify thật Instabox (9a5ae97) |
 | Port P5: SMS confirm/remind | ✅ | Verify thật Instabox (c84d381 + e06c5ff) |
 | Port P6: guest + host-only notes | ✅ | Verify thật Instabox (30aaf63) |
+| Port P7: availability troubleshooter | ✅ | Verify thật Instabox (5a233bf) |
 
 ## 3. Việc kế tiếp
 
-1. Các gap tiếp theo trong research: availability troubleshooter (P7),
-   `vi.json` (P8, cuối theo D8).
+1. `vi.json` (P8 — task cuối cùng theo D8).
 
 ## 4. Quyết định đã chốt
 
@@ -154,3 +154,16 @@ cuốn sổ **duy nhất**, nằm trong repo, commit cùng code.
     guest_note đi qua create/list/public GET/manage; host_note chỉ authed;
     PATCH no-auth 401, >4000 → 400, "" → xoá.
   - Hạn chế v1: email/webhook không mang note (đúng plan).
+- 2026-11-30 (P7 troubleshooter, commit 5a233bf):
+  - `internal/handler/troubleshoot.go` + route `GET
+    /v1/event-types/{slug}/troubleshoot` (RequireAuth; scope = owner/host/
+    admin/watcher — watcher clause thêm vào query của getEventTypeQuery).
+  - Breakdown theo host: weekly_rules khớp thứ, override ngày,
+    work_windows (ResolveDayWindows), busy gắn source booking/calendar/
+    resource; limits used/cap theo window (per-member → used_per_host);
+    min_notice blocks_date; slots qua computeSlots chung.
+  - Tab Troubleshoot trong ET editor: date input + render dl; en+fr keys
+    `eventTypeEditor.troubleshoot.*`; `localeTag()` là function không phải
+    store (bẫy `$localeTag` → svelte-check error, đã sửa).
+  - Verify: 7 test mới xanh, full handler 52.0s; svelte-check 0; Instabox
+    `agycal-ts`:3009 — đủ case xanh (chi tiết ở plan §5).

@@ -6,6 +6,17 @@
 > Trạng thái mới nhất ở trên cùng. Đọc file này sau `OWNER-PROFILE.md`, trước
 > `MEMORY.md`.
 
+**2026-11-30 (đêm — P7 availability troubleshooter DONE, verify thật trên
+Instabox):** commit `5a233bf`. `GET /v1/event-types/{slug}/troubleshoot?date`
+(RequireAuth, owner/host/admin/watcher) giải thích một ngày theo nguồn:
+weekly_rules + override + work_windows (ResolveDayWindows) + busy gắn
+`source` booking/calendar/resource + `limits` used/cap + `min_notice
+blocks_date` + `slots` qua computeSlots. Tab "Troubleshoot" mới cuối editor
+(en+fr), lazy-load. Verify Instabox (`agycal-ts`:3009): rules/slots đúng;
+booking → busy source booking + limits used=1/2; day_off → work_windows +
+slots rỗng; blocks_date false ở +7d true ở +1d; no-auth 401, thiếu date 400.
+**P7 đóng.** Còn mở: P8 `vi.json` (cuối, D8).
+
 **2026-11-30 (đêm — P6 host-only notes DONE, verify thật trên Instabox):**
 commit `30aaf63`. Migration 00080 `bookings.guest_note` + `host_note`.
 `POST /v1/bookings` nhận `note` → guest_note (≤4000); `PATCH
