@@ -61,6 +61,13 @@ func (h *Handler) finishOAuthLogin(w http.ResponseWriter, r *http.Request, email
 		http.Redirect(w, r, "/admin/login?error=archived", http.StatusFound)
 		return
 	}
+	h.completeOAuthLogin(w, r, userID)
+}
+
+// completeOAuthLogin starts a session for an already-resolved user and
+// redirects to /admin (or back to the MCP /oauth/authorize consent step when a
+// return path was stashed before login).
+func (h *Handler) completeOAuthLogin(w http.ResponseWriter, r *http.Request, userID string) {
 	if err := h.createSession(r.Context(), w, userID); err != nil {
 		h.logger.ErrorContext(r.Context(), "auth: create session", "error", err)
 		http.Redirect(w, r, "/admin/login?error=session", http.StatusFound)

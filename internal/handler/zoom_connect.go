@@ -18,7 +18,15 @@ func (h *Handler) ConnectZoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := userFromContext(r.Context())
-	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), "zoom")
+	// Same browser binding as the calendar connect: the link cookie rides this
+	// response so an API-key-initiated flow still belongs to one browser.
+	linkHash, err := h.mintOAuthLink(w)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "zoom connect: mint link cookie", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), linkHash, "zoom")
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "zoom connect: mint state", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

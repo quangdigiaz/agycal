@@ -40,9 +40,18 @@ func (h *Handler) ConnectCalendar(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user, _ := userFromContext(r.Context())
+	// Bind the flow to this browser even for API-key callers: the link cookie is
+	// set on this response, and the callback must present it (or the recorded
+	// session) so a stray connect URL cannot attach a victim's account.
+	linkHash, err := h.mintOAuthLink(w)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "calendar connect: mint link cookie", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	// Single-use nonce + issued-at inside the encrypted state; the callback
 	// consumes the nonce row so a replayed state cannot re-link an account.
-	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), p.Name())
+	nonce, err := h.mintOAuthState(r.Context(), user.ID, sessionIDFromRequest(r), linkHash, p.Name())
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "calendar connect: mint state", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
